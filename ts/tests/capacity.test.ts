@@ -23,6 +23,7 @@ import type { CourtReserveClient } from '../src/cr/client'
 import type { DiscordRest } from '../src/discord/rest'
 import type { RegistrationOccurrence, ScheduleItem } from '../src/cr/types'
 import type { Policy } from '../src/policy'
+import type { CourtsWritten } from '../src/personWins'
 
 const FX = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const policy = JSON.parse(readFileSync(resolve(FX, 'policy.json'), 'utf8')) as Policy
@@ -328,5 +329,43 @@ describe('the sweep leaves a size set by hand (D-0337)', () => {
     const rest = { postEmbed: async (e: unknown) => void posts.push(e) } as unknown as DiscordRest
     await runCapacityHeal(fakeCr([[one()]]).cr, rest, { fix: true, policy, memory: memory(m), log: () => {} })
     expect(posts).toHaveLength(0)
+  })
+})
+
+describe('the sweep leaves courts a person changed after it (D-0354 rule 3)', () => {
+  const future = '2999-01-01'
+  const schedule = [{ IsEvent: true, EventId: 1, EventName: 'Co-ed Advanced Open Play' }] as unknown as ScheduleItem[]
+  const sizeMemory = (): CapacityMemory => {
+    let held: CapacityLedger | null = {}
+    return { load: () => held, save: (l) => void (held = l) }
+  }
+  let written: CourtsWritten = {}
+  const courtsMemory = { load: () => written, save: (l: CourtsWritten) => void (written = l) }
+  const crOver = (o: RegistrationOccurrence) => {
+    const sent: unknown[] = []
+    return {
+      sent,
+      cr: {
+        schedule: async () => schedule,
+        registrations: async () => [o],
+        setCourts: async (req: unknown) => (sent.push(req), { success: true }),
+      } as unknown as CourtReserveClient,
+    }
+  }
+  const sweep = (cr: CourtReserveClient, lines: string[]) =>
+    runCapacityHeal(cr, null, { fix: true, policy, memory: sizeMemory(), courtsMemory, log: (m) => void lines.push(m) })
+
+  it('sets a size, then leaves the session alone once a person has added a court', async () => {
+    const first = crOver(occ({ date: future, res_id: '9', courts_text: 'Court #1, Court #2', max_people: 4 }))
+    await sweep(first.cr, [])
+    expect(first.sent).toHaveLength(1)
+    expect(written['capacity|9'].courts).toBe('1,2')
+
+    const lines: string[] = []
+    const second = crOver(occ({ date: future, res_id: '9', courts_text: 'Court #1, Court #2, Court #3', max_people: 4 }))
+    const res = await sweep(second.cr, lines)
+    expect(res.rows[0].verdict).toBe('courts_hand_set')
+    expect(second.sent).toHaveLength(0)
+    expect(lines.filter((l) => l.includes('left')).join('\n')).toMatch(/was #1, #2, now #1, #2, #3/)
   })
 })

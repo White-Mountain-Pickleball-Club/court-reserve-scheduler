@@ -205,6 +205,16 @@ that field mapped first, which is filed for Mr. Robot. **Nothing enforces the 4 
 The heal prints it in its report so a reader can see the rule; it does not check against
 it, and the table could not violate it anyway, its smallest value being 5.
 
+## A person's later change beats a sweep's (D-0354 rule 3, #150)
+
+Every sweep that writes a session's courts remembers what it LAST WROTE, per writer and per
+occurrence (`state/courts-written.json`, `ts/src/personWins.ts`). If the live courts differ from what that
+writer left, a person changed them after it: the sweep skips, logs one line naming the session and both
+values, and never overwrites. Writers: the size sweep (`capacityDrift`), pattern-gaps (widen), Contract Time
+(release), catch-up (a date it booked that reads empty again) and the imbalance fixer (cancel). Memories are
+namespaced per writer, so one sweep's record never blocks another. A memory that cannot be written fails the run.
+The two older guards (`capacity-seen.json`, `pattern-gaps-seen.json`) stay.
+
 ## Contract Time checks (`ts/src/jobs/contractTime.ts`, #137)
 
 Any event whose name contains "Contract Time". A court is **full at 4**. **48h out**: a court that is

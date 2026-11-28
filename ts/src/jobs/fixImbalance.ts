@@ -12,8 +12,10 @@ import { resolve } from 'node:path'
 import { CourtReserveClient } from '../cr/client'
 import type { ScheduleItem } from '../cr/types'
 import { loadPolicy, type Policy } from '../policy'
+import { fileCourtsWrittenMemory } from './patternGaps'
 import { NaiveDateTime } from '../datetime'
-import { isCancelled } from '../availability'
+import { isCancelled, parseCourtNums } from '../availability'
+import { personChangedCourts, personWinsLine, pruneWritten, rememberCourts, saveWritten, type CourtsWritten, type CourtsWrittenMemory } from '../personWins'
 
 const INT_TARGET = 2
 const INT_TIMES = [9, 11, 13, 15]
@@ -152,6 +154,8 @@ export type Change =
       dow: string
       event_id: number
       occurrence_id: number
+      /** Court numbers the occurrence holds now, read off the feed. */
+      live_courts?: number[]
       description: string
     }
   | {
@@ -204,6 +208,7 @@ export function planChanges(ctx: Ctx, analyses: DayAnalysis[], log: (m: string) 
           dow,
           event_id: ev.event_id,
           occurrence_id: ev.occurrence_id,
+          live_courts: parseCourtNums(ev.courts),
           description: `Cancel extra AI at ${ampm(ev.start)} (${ev.courts})`,
         })
       }
@@ -294,8 +299,19 @@ export async function executeChanges(
   cr: CourtReserveClient,
   changes: Change[],
   log: (m: string) => void = () => {},
+  /** What this sweep last booked (D-0354 rule 3). Omitted, nothing is defended — a test only. */
+  courtsWritten?: CourtsWrittenMemory,
 ): Promise<void> {
+  const written: CourtsWritten = courtsWritten?.load() ?? {}
+  let writtenDirty = false
   for (const c of changes.filter((c): c is Extract<Change, { action: 'cancel' }> => c.action === 'cancel')) {
+    // A person's later change beats this sweep's earlier one: a session this sweep booked, whose
+    // courts have since been changed by hand, is not this sweep's to cancel.
+    const changed = personChangedCourts(written, 'fix-imbalance', c.occurrence_id, c.live_courts ?? [])
+    if (changed) {
+      log(personWinsLine('fix-imbalance', `${c.date_str} ${c.description}`, changed))
+      continue
+    }
     log(`Cancelling ${c.description} (occ=${c.occurrence_id})`)
     try {
       await cr.cancel({
@@ -311,7 +327,7 @@ export async function executeChanges(
   for (const c of changes.filter((c): c is Extract<Change, { action: 'book' }> => c.action === 'book')) {
     log(`Booking ${c.description}`)
     try {
-      await cr.book({
+      const res = (await cr.book({
         event_id: String(c.event_id),
         date: c.date_str,
         start_time: c.start_time,
@@ -322,17 +338,22 @@ export async function executeChanges(
         // its Court Reserve event carried (Ron, 2026-11-13).
         max_people: capForCourts(loadParticipantLimits(), 1),
         dry_run: false,
-      })
+      })) as { occurrence_id?: number | string } | undefined
+      if (courtsWritten && res?.occurrence_id !== undefined && res.occurrence_id !== null && res.occurrence_id !== '') {
+        rememberCourts(written, 'fix-imbalance', res.occurrence_id, NaiveDateTime.parseDate(c.date_str).formatYmd(), [c.court_num])
+        writtenDirty = true
+      }
       log(`  ✅ ${c.description}`)
     } catch (e) {
       log(`  ❌ FAILED: ${e instanceof Error ? e.message : String(e)}  ${c.description}`)
     }
   }
+  if (courtsWritten && writtenDirty) saveWritten(courtsWritten, pruneWritten(written, NaiveDateTime.parseDate(changes[0]?.date_str ?? '1/1/2000').formatYmd()))
 }
 
 export async function runFixImbalance(
   cr: CourtReserveClient,
-  opts: { days?: number; execute?: boolean; today?: Date; policy?: Policy; log?: (m: string) => void } = {},
+  opts: { days?: number; execute?: boolean; today?: Date; policy?: Policy; log?: (m: string) => void; courtsWritten?: CourtsWrittenMemory } = {},
 ): Promise<Change[]> {
   const log = opts.log ?? (() => {})
   const policy = opts.policy ?? loadPolicy()
@@ -357,7 +378,7 @@ export async function runFixImbalance(
 
   if (opts.execute) {
     log(`Executing ${changes.length} change(s)…`)
-    await executeChanges(cr, changes, log)
+    await executeChanges(cr, changes, log, opts.courtsWritten)
   } else {
     log('Dry run — no changes made. Pass --execute to apply.')
   }
@@ -378,6 +399,7 @@ if (isMain) {
   await runFixImbalance(cr, {
     days: daysIdx >= 0 ? Number(argv[daysIdx + 1]) : 14,
     execute: argv.includes('--execute'),
+    courtsWritten: fileCourtsWrittenMemory(undefined, (m) => console.log(m)),
     log: (m) => console.log(m),
   })
 }

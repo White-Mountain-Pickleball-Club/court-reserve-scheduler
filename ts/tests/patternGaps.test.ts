@@ -24,6 +24,7 @@ import {
 } from '../src/jobs/patternGaps'
 import { loadParticipantLimits } from '../src/capacity'
 import { NaiveDateTime } from '../src/datetime'
+import type { CourtsWritten } from '../src/personWins'
 import type { FixedEvent } from '../src/policy'
 import type { ScheduleItem } from '../src/cr/types'
 
@@ -449,5 +450,46 @@ describe('a session a person renamed, removed or narrowed is left alone (D-0315)
       expect(widened).toEqual([])
       expect(booked).toEqual([])
     })
+  })
+})
+
+describe('a widen leaves courts a person changed after the sweep (D-0354 rule 3)', () => {
+  it('widens once, then leaves the person\'s courts alone', async () => {
+    let written: CourtsWritten = {}
+    let seen: SeenLedger | null = {}
+    const widened: unknown[] = []
+    let calendar: ScheduleItem[] = [item({ Courts: 'Court #2' })]
+    const cr = {
+      fixedEvents: async () => [intermediate],
+      schedule: async () => calendar,
+      standingLedger: async () => ({ items: [], ledger_started_on: '2020-01-01' }),
+      recordStandingBooking: async () => ({}),
+      book: async () => ({ success: true }),
+      setCourts: async (r: unknown) => (widened.push(r), { success: true }),
+    } as never
+    const lines: string[] = []
+    const sweep = () =>
+      runPatternGaps(
+        cr,
+        {
+          rest: { postEmbed: async () => 'm1' } as never,
+          policy: { fixed_events: { events: [] } } as never,
+          memory: { load: () => seen, save: (l: SeenLedger) => void (seen = l) },
+          courtsWritten: { load: () => written, save: (l: CourtsWritten) => void (written = l) },
+          log: (m: string) => void lines.push(m),
+        },
+        { fix: true, horizonDays: 4, today: MON.addHours(-72) },
+      )
+    const first = await sweep()
+    expect(widened).toHaveLength(1)
+    expect(first.gaps[0].status).toBe('widened')
+    expect(Object.keys(written)).toEqual(['pattern-gaps|1'])
+
+    // A person moves it to a different court; the sweep must not widen it again.
+    calendar = [item({ Courts: 'Court #4' })]
+    const second = await sweep()
+    expect(widened).toHaveLength(1)
+    expect(second.gaps[0].status).toBe('courts_changed')
+    expect(lines.some((l) => l.includes('left') && l.includes('Co-ed Intermediate Structured Play') && l.includes('now #4'))).toBe(true)
   })
 })

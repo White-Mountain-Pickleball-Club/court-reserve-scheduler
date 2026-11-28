@@ -12,6 +12,7 @@ import {
 } from '../src/jobs/catchUp'
 import { NaiveDateTime } from '../src/datetime'
 import type { Policy } from '../src/policy'
+import type { CourtsWritten } from '../src/personWins'
 import type { ScheduleItem } from '../src/cr/types'
 
 const FX = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures')
@@ -239,5 +240,24 @@ describe('runCatchUp', () => {
     expect(result.days.every((x) => x.status === 'ok')).toBe(true)
     expect(result.booked).toEqual([])
     expect(posted).toEqual([])
+  })
+})
+
+describe('catch-up leaves a date a person emptied after it (D-0354 rule 3)', () => {
+  it('books a hole once, then does not re-book it after a person takes the booking off', async () => {
+    let written: CourtsWritten = {}
+    const courtsWritten = { load: () => written, save: (l: CourtsWritten) => void (written = l) }
+    const bookedDates: string[] = []
+    const opts = { today: TODAY, horizonDays: 14, logsDir, retryDelaysMs: [], book: true, courtsWritten }
+    await runCatchUp(fakeCr(bookedDates), deps(), opts)
+    const afterFirst = bookedDates.length
+    expect(afterFirst).toBeGreaterThan(0)
+    expect(Object.keys(written).some((k) => k.startsWith('catch-up|'))).toBe(true)
+
+    // The fake calendar still shows the hole: a person took the bookings off again.
+    const lines: string[] = []
+    await runCatchUp(fakeCr(bookedDates), deps(), { ...opts, log: (m: string) => void lines.push(m) })
+    expect(bookedDates.length).toBe(afterFirst)
+    expect(lines.some((l) => l.includes('left') && l.includes('booked by this sweep'))).toBe(true)
   })
 })
