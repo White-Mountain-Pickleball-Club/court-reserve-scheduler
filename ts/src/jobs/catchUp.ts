@@ -36,6 +36,8 @@ import { sendCatchUpReport } from '../discord/notify'
 import { loadPolicy, type Policy } from '../policy'
 import { recommend } from '../recommender'
 import { withRetry } from '../retry'
+import { fileCourtsWrittenMemory } from './patternGaps'
+import { lastWrite, personWinsLine, pruneWritten, saveWritten, type CourtsWritten, type CourtsWrittenMemory } from '../personWins'
 import { runScheduler, type SchedulerDeps } from '../scheduler'
 
 export type CatchUpStatus = 'empty' | 'missed' | 'thin' | 'ok' | 'unknown'
@@ -204,6 +206,11 @@ export interface RunOpts extends ScanOpts {
   bookThin?: boolean
   /** Post the Discord report when anything is not `ok`. Default true. */
   report?: boolean
+  /**
+   * What this sweep last booked on each date (D-0354 rule 3). A date it booked that is empty again
+   * was emptied by a person, and is left empty. Omitted, nothing is defended — a test only.
+   */
+  courtsWritten?: CourtsWrittenMemory
 }
 
 /** Scan, re-book what the daily job missed, and report. Never touches an
@@ -232,10 +239,28 @@ export async function runCatchUp(
   if (!opts.book) {
     log('Report only — pass --book to recommend+book the empty/missed dates.')
   } else {
+    const written: CourtsWritten = opts.courtsWritten?.load() ?? {}
+    let writtenDirty = false
+    const ymdOf = (mdy: string): string => {
+      const [m, day, y] = mdy.split('/')
+      return `${y}-${m.padStart(2, '0')}-${day.padStart(2, '0')}`
+    }
     for (const d of toBook) {
+      // A person's later change beats this sweep's earlier one (D-0354 rule 3): a date this sweep
+      // already booked that reads empty again has been emptied by hand.
+      const earlier = lastWrite(written, 'catch-up', ymdOf(d.date))
+      if (earlier) {
+        log(personWinsLine('catch-up', d.date, { was: `${earlier.courts} booked by this sweep`, now: `${d.status}, nothing booked` }))
+        booked.push({ date: d.date, status: d.status, booked: 0, failed: 0 })
+        continue
+      }
       log(`Booking ${d.date} (${d.status})…`)
       try {
         const r = await runScheduler(d.date, { ...schedulerDeps, cr }, { llm: true, autoBook: true, bookedBy: 'catch_up' })
+        if ((r.booked ?? 0) > 0 && opts.courtsWritten) {
+          written[`catch-up|${ymdOf(d.date)}`] = { date: ymdOf(d.date), courts: `${r.booked} session(s)` }
+          writtenDirty = true
+        }
         booked.push({ date: d.date, status: d.status, booked: r.booked ?? 0, failed: r.failed ?? 0 })
       } catch (e) {
         const error = e instanceof Error ? e.message : String(e)
@@ -243,6 +268,7 @@ export async function runCatchUp(
         booked.push({ date: d.date, status: d.status, booked: 0, failed: 0, error })
       }
     }
+    if (opts.courtsWritten && writtenDirty) saveWritten(opts.courtsWritten, pruneWritten(written, ymdOf(toBook[0]?.date ?? '1/1/2000')))
   }
 
   if (opts.report !== false) {
@@ -274,7 +300,7 @@ if (isMain) {
       historyPath: resolve(dirname(logsDir), 'history', 'history_latest.json'),
       log: (m) => console.log(m),
     },
-    { book: argv.includes('--book'), bookThin: argv.includes('--book-thin'), logsDir, log: (m) => console.log(m) },
+    { book: argv.includes('--book'), bookThin: argv.includes('--book-thin'), courtsWritten: fileCourtsWrittenMemory(undefined, (m) => console.log(m)), logsDir, log: (m) => console.log(m) },
   )
   const flagged = result.days.filter((d) => d.status !== 'ok')
   console.log(`Done: ${flagged.length} day(s) flagged${result.booked.length ? `, ${result.booked.length} re-booked` : ''}.`)

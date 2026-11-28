@@ -6,7 +6,7 @@ import { loadPolicy } from './policy'
 import { recommend, recommendLlm, toDict } from './recommender'
 import { runScheduler } from './scheduler'
 import { runCatchUp } from './jobs/catchUp'
-import { fileReportedMemory, fileSeenMemory, needsAttention, runPatternGaps } from './jobs/patternGaps'
+import { fileCourtsWrittenMemory, fileReportedMemory, fileSeenMemory, needsAttention, runPatternGaps } from './jobs/patternGaps'
 import { gapCounts } from './discord/notify'
 import { runCapacityHeal } from './jobs/capacityDrift'
 import { heldPath, approvalPath, fileContractMemory, runContractTime } from './jobs/contractTime'
@@ -136,6 +136,7 @@ async function main(): Promise<void> {
         {
           book: flags.has('--book'),
           bookThin: flags.has('--book-thin'),
+          courtsWritten: fileCourtsWrittenMemory(undefined, (m) => console.log(m)),
           logsDir: logsDir(),
           log: (m) => console.log(m),
         },
@@ -165,7 +166,7 @@ async function main(): Promise<void> {
         makeCr(),
         // The memory of what earlier runs saw — a session a person removed or narrowed is
         // never put back (daemon D-0315). Always passed here; only a test runs without it.
-        { rest, policy: loadPolicy(), log, memory: fileSeenMemory(undefined, log), reported: fileReportedMemory(undefined, log) },
+        { rest, policy: loadPolicy(), log, memory: fileSeenMemory(undefined, log), courtsWritten: fileCourtsWrittenMemory(undefined, log), reported: fileReportedMemory(undefined, log) },
         { fix: flags.has('--fix') },
       )
       const filled = result.gaps.filter((g) => g.status === 'booked' || g.status === 'widened').length
@@ -240,7 +241,7 @@ async function main(): Promise<void> {
         held = new Set((JSON.parse(readFileSync(heldPath(), 'utf8')).event_ids as unknown[]).map(Number))
         log(`holding ${held.size} event(s) out of the checks: ${[...held].join(', ')}`)
       }
-      const result = await runContractTime(makeCr(), { live, rest, memory: fileContractMemory(undefined, log), log, held })
+      const result = await runContractTime(makeCr(), { live, rest, memory: fileContractMemory(undefined, log), courtsWritten: fileCourtsWrittenMemory(undefined, log), log, held })
       console.log(`Done: ${result.rows.length} occurrence(s), ${result.failures} failure(s)` + (live ? '' : '  [dry run]'))
       // A failed read, release or send is something a person must look at: exit non-zero so the
       // wrapper withholds the heartbeat and the watchdog alarms.

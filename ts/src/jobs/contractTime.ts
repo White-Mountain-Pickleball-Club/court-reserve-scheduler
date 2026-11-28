@@ -47,6 +47,15 @@ import { readOccurrences, type EventOccurrence } from '../availability'
 import { COURTS } from '../recommender'
 import { fixedEventsStateDir } from '../fixedEvents'
 import { fileLedgerMemory } from './patternGaps'
+import {
+  personChangedCourts,
+  personWinsLine,
+  pruneWritten,
+  rememberCourts,
+  saveWritten,
+  type CourtsWritten,
+  type CourtsWrittenMemory,
+} from '../personWins'
 import { localNow } from './duplicateEvents'
 
 /** Players that fill one court. */
@@ -213,6 +222,8 @@ export interface ContractTimeOptions {
   /** Events held out of the checks entirely: the halves of a mixed Contract Time (D-0352), which
    *  must be judged together, until the pairing lands (scheduler#147). Listed, never acted on. */
   held?: ReadonlySet<number>
+  /** What this check last left on each released occurrence's courts (D-0354 rule 3). Omitted: nothing is defended. */
+  courtsWritten?: CourtsWrittenMemory
 }
 
 export interface ContractTimeResult {
@@ -250,6 +261,7 @@ export async function runContractTime(cr: CourtReserveClient, opts: ContractTime
   const loaded = opts.memory.load()
   const ledger: ContractLedger = loaded ?? {}
   const live = opts.live
+  const written: CourtsWritten = opts.courtsWritten?.load() ?? {}
   const rows: ContractRow[] = []
   const streakAlerts: string[] = []
   let failures = 0
@@ -388,7 +400,19 @@ export async function runContractTime(cr: CourtReserveClient, opts: ContractTime
     // ── act ──
     try {
       if (plan.action === 'release' && !retryEmail24) {
+        // A person's later change beats this check's earlier one (D-0354 rule 3): if a release already
+        // left this occurrence's courts and they have been changed since, give nothing more back.
+        const changed = personChangedCourts(written, 'contract-time', occ.occurrence_id, occ.court_nums)
+        if (changed) {
+          log(personWinsLine('contract-time', `${date} ${row.time} ${occ.name}`, changed))
+          row.outcome += ' — release SKIPPED, courts changed by hand since the last release'
+          continue
+        }
         const note = await releaseCourts(cr, occ, plan, date)
+        if (opts.courtsWritten && plan.kept > 0) {
+          rememberCourts(written, 'contract-time', occ.occurrence_id, date, [...occ.court_nums].sort((a, b) => a - b).slice(0, plan.kept))
+          saveWritten(opts.courtsWritten, pruneWritten(written, now.formatYmd()))
+        }
         entry.w24 = { at: stamp(), released: plan.released, kept: plan.kept, emailed: false, courts: plan.courts, players: plan.registrants, kept_under_4: plan.kept_under_4 }
         ledger[key] = entry
         opts.memory.save(ledger)

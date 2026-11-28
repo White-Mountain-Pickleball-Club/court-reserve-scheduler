@@ -45,7 +45,17 @@ import {
   loadParticipantLimits,
   type ParticipantLimits,
 } from '../capacity'
-import { fileLedgerMemory } from './patternGaps'
+import { fileCourtsWrittenMemory, fileLedgerMemory } from './patternGaps'
+import {
+  personChangedCourts,
+  personWinsLine,
+  pruneWritten,
+  rememberCourts,
+  saveWritten,
+  type CourtsWritten,
+  type CourtsWrittenMemory,
+} from '../personWins'
+import { parseCourtNums } from '../availability'
 import { fixedEventsStateDir } from '../fixedEvents'
 
 /**
@@ -76,6 +86,8 @@ export type DriftVerdict =
   | 'courts_unknown'
   /** Carrying a number other than the table's at a court count the sweep has already seen it settled at (D-0337). */
   | 'hand_set'
+  /** The courts were changed by a person after this sweep last set them (D-0354 rule 3). */
+  | 'courts_hand_set'
 
 export interface DriftRow {
   res_id: string
@@ -110,6 +122,7 @@ export function scanCapacityDrift(
   occurrences: RegistrationOccurrence[],
   names: Map<number, string>,
   ledger: CapacityLedger = {},
+  written: CourtsWritten = {},
 ): DriftRow[] {
   const rows: DriftRow[] = []
   for (const occ of occurrences) {
@@ -139,6 +152,8 @@ export function scanCapacityDrift(
     else if (limits.neverLowerBelowRegistered && wanted < occ.registered) row.verdict = 'below_roster'
     else if (limits.neverRaiseWithWaitlist && wanted > occ.max_people && occ.waitlist > 0)
       row.verdict = 'waitlist_holds'
+    else if (personChangedCourts(written, 'capacity', occ.res_id, parseCourtNums(occ.courts_text)))
+      row.verdict = 'courts_hand_set'
     else if (ledger[occ.res_id]?.courts === courts) row.verdict = 'hand_set'
     else row.verdict = 'fixable'
     rows.push(row)
@@ -198,6 +213,12 @@ export async function runCapacityHeal(
     alwaysReport?: boolean
     /** The sweep's memory (D-0337). Defaults to the file beside the pattern-gap memory. */
     memory?: CapacityMemory
+    /**
+     * What this sweep last left on each occurrence's courts (D-0354 rule 3). Defaults to the file
+     * beside the size memory — but only when that is defaulted too, so a test that injects its
+     * own memory never touches the real state directory.
+     */
+    courtsMemory?: CourtsWrittenMemory
   } = {},
 ): Promise<CapacityHealResult> {
   const log = opts.log ?? (() => {})
@@ -220,11 +241,13 @@ export async function runCapacityHeal(
   const occurrences = await cr.registrations(eventIds, days)
   const memory = opts.memory ?? fileCapacityMemory(undefined, log)
   const prior = memory.load()
+  const courtsMemory = opts.courtsMemory ?? (opts.memory ? undefined : fileCourtsWrittenMemory(undefined, log))
+  const written: CourtsWritten = courtsMemory?.load() ?? {}
   // No memory (first run after deploy, or the file is missing/unreadable): the job cannot tell
   // which of today's sizes a person chose, so under --fix it records the calendar as it stands
   // and writes nothing. A dry run neither baselines nor saves — it only reports.
   const baseline = Boolean(opts.fix) && prior === null
-  const rows = scanCapacityDrift(limits, occurrences, names, prior ?? {})
+  const rows = scanCapacityDrift(limits, occurrences, names, prior ?? {}, written)
   const counts = rows.reduce<Record<string, number>>((acc, r) => {
     acc[r.verdict] = (acc[r.verdict] ?? 0) + 1
     return acc
@@ -239,6 +262,11 @@ export async function runCapacityHeal(
   const fixable = rows.filter((r) => r.verdict === 'fixable')
   const handSet = rows.filter((r) => r.verdict === 'hand_set')
   if (handSet.length) log(`Capacity: ${handSet.length} hand-set size(s) left as they are`)
+  const courtsHandSet = rows.filter((r) => r.verdict === 'courts_hand_set')
+  for (const r of courtsHandSet) {
+    const change = personChangedCourts(written, 'capacity', r.res_id, parseCourtNums(r.courts_text))!
+    log(personWinsLine('capacity', `${r.date} ${r.time_text} ${r.event_name}`, change))
+  }
   const reported = rows.filter((r) => r.verdict === 'below_roster' || r.verdict === 'waitlist_holds')
 
   if (!opts.fix) {
@@ -287,6 +315,8 @@ export async function runCapacityHeal(
       }
       r.fixed = true
       fixed.push(r)
+      // The write kept the courts it found, so those are what this sweep has now left there.
+      rememberCourts(written, 'capacity', r.res_id, r.date, parseCourtNums(r.courts_text))
       log(`  set ${r.date} ${r.time_text} ${r.event_name}: ${r.current_max} → ${r.wanted_max}`)
     } catch (e) {
       r.fixed = false
@@ -301,7 +331,7 @@ export async function runCapacityHeal(
   let readBack: DriftRow[] = rows
   if (fixed.length) {
     try {
-      readBack = scanCapacityDrift(limits, await cr.registrations(eventIds, days), names, prior ?? {})
+      readBack = scanCapacityDrift(limits, await cr.registrations(eventIds, days), names, prior ?? {}, written)
     } catch (e) {
       log(`Capacity: re-read after writing failed (${e instanceof Error ? e.message : String(e)}) — remembering only what was not written`)
       const written = new Set(fixed.map((r) => r.res_id))
@@ -317,6 +347,13 @@ export async function runCapacityHeal(
   // A hand-set size stays remembered at the court count it was judged at.
   for (const r of readBack) if (r.verdict === 'hand_set' && prior?.[r.res_id]) next[r.res_id] = prior[r.res_id]
   saveMemory(memory, next)
+  if (courtsMemory && fixed.length) {
+    try {
+      saveWritten(courtsMemory, pruneWritten(written, todayYmd))
+    } catch (e) {
+      throw new CapacityMemoryError(e instanceof Error ? e.message : String(e))
+    }
+  }
 
   // Only when something CHANGED. `reported` rows — a cap under its roster, a session
   // with people waiting — persist until the session happens, so including them here

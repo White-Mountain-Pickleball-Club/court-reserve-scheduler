@@ -9,6 +9,7 @@ import {
   type ContractLedger,
   type ContractMemory,
 } from '../src/jobs/contractTime'
+import type { CourtsWritten } from '../src/personWins'
 
 /**
  * Ron, 2026-11-22: the 48h / 24h Contract Time court checks. A court is full at 4. 48h: not full →
@@ -252,5 +253,37 @@ describe('runContractTime', () => {
     expect(f.posts).toHaveLength(1)
     await run(f)
     expect(f.posts).toHaveLength(1)
+  })
+})
+
+describe('a release leaves courts a person changed after it (D-0354 rule 3)', () => {
+  const in20h = '2026-11-24T08:00:00'
+  const withMemory = (f: Fake, written: CourtsWritten) =>
+    runContractTime(f.cr, {
+      live: true,
+      rest: f.rest as never,
+      memory: f.memory,
+      log: () => {},
+      now: NOW,
+      courtsWritten: { load: () => written, save: () => {} },
+    })
+
+  it('records the courts it kept when it releases', async () => {
+    const f = fake([occ(1, in20h, [1, 2])], 4)
+    f.ledger['1'] = { event_id: EVENT, date: '2026-11-24', n48: { at: 'x' } }
+    const written: CourtsWritten = {}
+    await withMemory(f, written)
+    expect(f.setCourts).toHaveLength(1)
+    expect(written['contract-time|1'].courts).toBe('1')
+  })
+
+  it('gives nothing more back when the courts are not what its last release left', async () => {
+    const f = fake([occ(1, in20h, [1, 2])], 4)
+    f.ledger['1'] = { event_id: EVENT, date: '2026-11-24', n48: { at: 'x' } }
+    const written: CourtsWritten = { 'contract-time|1': { date: '2026-11-24', courts: '1' } }
+    const r = await withMemory(f, written)
+    expect(f.setCourts).toHaveLength(0)
+    expect(f.cancels).toHaveLength(0)
+    expect(r.rows[0].outcome).toMatch(/SKIPPED/)
   })
 })

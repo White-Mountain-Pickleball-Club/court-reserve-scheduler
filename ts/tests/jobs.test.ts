@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fetchHistory, pruneOld } from '../src/jobs/fetchHistory'
+import type { CourtsWritten } from '../src/personWins'
 import { buildCtx, analyseDay, planChanges, findFreeCourt, executeChanges } from '../src/jobs/fixImbalance'
 import { buildWaitlistCtx, buildProposal, buildAlertEmbed } from '../src/jobs/checkWaitlists'
 import { runCheckinPast } from '../src/jobs/checkinPast'
@@ -236,5 +237,38 @@ describe('fixImbalance executeChanges', () => {
     expect(sent[0].res_id).toBe('63119172')
     expect(sent[0].event_id).toBe('1672774')
     expect(sent[0].date).toBe('12/9/2026')
+  })
+})
+
+describe('fixImbalance leaves courts a person changed after it (D-0354 rule 3)', () => {
+  it('books, remembers the court, then will not cancel it once a person has changed its courts', async () => {
+    let written: CourtsWritten = {}
+    const memory = { load: () => written, save: (l: CourtsWritten) => void (written = l) }
+    const cancelled: string[] = []
+    const cr = {
+      book: async () => ({ success: true, occurrence_id: 77 }),
+      cancel: async (r: { res_id: string }) => (cancelled.push(r.res_id), { success: true }),
+    } as never
+    await executeChanges(
+      cr,
+      [{ action: 'book', date_str: '12/9/2026', dow: 'Wednesday', event_id: 5, start_time: '5:00 PM', end_time: '7:00 PM', court_id: 1, court_num: 2, description: 'Book Intermediate' }] as never,
+      () => {},
+      memory,
+    )
+    expect(written['fix-imbalance|77'].courts).toBe('2')
+
+    const lines: string[] = []
+    const cancel = (live: number[]) =>
+      executeChanges(
+        cr,
+        [{ action: 'cancel', date_str: '12/9/2026', dow: 'Wednesday', event_id: 5, occurrence_id: 77, live_courts: live, description: 'Cancel extra AI' }] as never,
+        (m) => void lines.push(m),
+        memory,
+      )
+    await cancel([2, 3]) // a person added court 3
+    expect(cancelled).toEqual([])
+    expect(lines.some((l) => l.includes('was #2') && l.includes('now #2, #3'))).toBe(true)
+    await cancel([2]) // as the sweep left it
+    expect(cancelled).toEqual(['77'])
   })
 })

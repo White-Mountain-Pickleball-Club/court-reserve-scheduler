@@ -76,6 +76,15 @@ import { freeCourts, isCancelled, occupiedSlots, parseCourtNums, type OccupiedSl
 import { isOnWeek, type FixedEvent, type Policy } from '../policy'
 import { capForCourts, loadParticipantLimits, type ParticipantLimits } from '../capacity'
 import {
+  personChangedCourts,
+  personWinsLine,
+  pruneWritten,
+  rememberCourts,
+  saveWritten,
+  type CourtsWritten,
+  type CourtsWrittenMemory,
+} from '../personWins'
+import {
   beforeLedger,
   readStandingLedger,
   recordStandingBooking,
@@ -116,6 +125,11 @@ export type GapStatus =
   | 'too_soon'
   /** The ledger could not be read, so an absent session cannot be told from a deleted one. */
   | 'ledger_down'
+  /**
+   * Widening was due, but a person changed this occurrence's courts after this sweep last set
+   * them (daemon D-0354 rule 3). Left as it is, one log line, never alarmed.
+   */
+  | 'courts_changed'
 
 export interface PatternGap {
   date: string // M/D/YYYY
@@ -303,6 +317,11 @@ export function fileLedgerMemory<L extends object>(
       renameSync(tmp, path)
     },
   }
+}
+
+/** What each courts-writing sweep last left on an occurrence (daemon D-0354 rule 3). */
+export function fileCourtsWrittenMemory(dir: string = fixedEventsStateDir(), log: (m: string) => void = () => {}): CourtsWrittenMemory {
+  return fileLedgerMemory<CourtsWritten>('courts-written.json', dir, log)
 }
 
 /** The pattern-gap memory. */
@@ -496,6 +515,11 @@ export interface PatternGapsDeps {
    */
   memory?: SeenMemory
   /**
+   * What this sweep last wrote to each occurrence's courts. A widen is skipped when a person has
+   * changed the courts since (daemon D-0354 rule 3). Omitted, nothing is defended — a test only.
+   */
+  courtsWritten?: CourtsWrittenMemory
+  /**
    * Which `removed` / `made_way` lines have already been shown, so each is reported once and
    * then silent (#118). A report-only run reads it and never writes it.
    */
@@ -565,6 +589,8 @@ export async function runPatternGaps(
   const gaps = scanPatternGaps(resolved.events, items, dates, undefined, ledger, { view: standingView, today: dates[0] })
   if (deps.memory && patternsLive && !baseline) ledger = recordSeen(ledger, resolved.events, items, seenDates)
 
+  const written: CourtsWritten = deps.courtsWritten?.load() ?? {}
+  let writtenDirty = false
   const courtOrder = Object.keys(COURTS).map(Number)
   const byDate = new Map<string, OccupiedSlot[]>()
   const occupiedOn = (date: NaiveDateTime): OccupiedSlot[] => {
@@ -641,11 +667,16 @@ export async function runPatternGaps(
           continue
         }
         gap.status = 'booked'
+        const bookedId = (res as { occurrence_id?: number | string }).occurrence_id
+        if (bookedId !== undefined && bookedId !== null && bookedId !== '') {
+          rememberCourts(written, 'pattern-gaps', bookedId, date.formatYmd(), take)
+          writtenDirty = true
+        }
         await recordStandingBooking(
           cr,
           pattern,
           date.formatYmd(),
-          (res as { occurrence_id?: number | string }).occurrence_id,
+          bookedId,
           'gap_sweep',
           log,
         )
@@ -664,6 +695,13 @@ export async function runPatternGaps(
           gap.error = 'could not find the occurrence to add a court to'
           continue
         }
+        // A person's later change beats this sweep's earlier one (daemon D-0354 rule 3).
+        const changed = personChangedCourts(written, 'pattern-gaps', existing.Id, parseCourtNums(existing.Courts ?? ''))
+        if (changed) {
+          gap.status = 'courts_changed'
+          log(personWinsLine('pattern-gaps', `${gap.date} ${gap.start_time} ${gap.name}`, changed))
+          continue
+        }
         const all = [
           ...parseCourtNums(existing.Courts ?? '').map((n) => String(COURTS[n]?.id ?? n)),
           ...courtIds,
@@ -680,6 +718,11 @@ export async function runPatternGaps(
           continue
         }
         gap.status = 'widened'
+        rememberCourts(written, 'pattern-gaps', existing.Id, date.formatYmd(), [
+          ...parseCourtNums(existing.Courts ?? ''),
+          ...take,
+        ])
+        writtenDirty = true
       }
       gap.courts = take
       gap.max_people = cap || undefined
@@ -690,6 +733,9 @@ export async function runPatternGaps(
       log(`FAILED ${gap.date} ${gap.start_time} ${gap.name}: ${gap.error}`)
     }
   }
+
+  // A memory that cannot be written throws, like the seen-memory below.
+  if (deps.courtsWritten && writtenDirty) saveWritten(deps.courtsWritten, pruneWritten(written, dates[0].formatYmd()))
 
   if (deps.memory && patternsLive) {
     // What this run booked or widened is remembered only once the calendar SHOWS it — a
