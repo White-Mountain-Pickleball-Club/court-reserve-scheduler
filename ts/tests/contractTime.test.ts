@@ -110,6 +110,7 @@ function fake(items: ScheduleItem[], registrants: number, owner: Record<string, 
       return { success: true }
     },
     registrations: async () => [],
+    contractTimeRecords: async () => [],
   } as unknown as CourtReserveClient
   return {
     cr,
@@ -285,5 +286,168 @@ describe('a release leaves courts a person changed after it (D-0354 rule 3)', ()
     expect(f.setCourts).toHaveLength(0)
     expect(f.cancels).toHaveLength(0)
     expect(r.rows[0].outcome).toMatch(/SKIPPED/)
+  })
+})
+
+// ── Mixed contracts: one contract, two events (D-0352, #147) ──────────────────
+
+describe('a mixed Contract Time is judged as one contract', () => {
+  const MEN = 2342350
+  const WOMEN = 2342355
+  const in40h = '2026-11-25T04:00:00'
+  const in20h = '2026-11-24T08:00:00'
+  const record = { id: 7, courts: 3, cr_event_id: MEN, mixed: true, mens_event_id: MEN, womens_event_id: WOMEN, odd_court_half: 'women' }
+
+  function half(id: number, eventId: number, startIso: string, courts: number[]): ScheduleItem {
+    return { ...occ(id, startIso, courts), EventId: eventId, EventName: eventId === MEN ? 'Contract Time Men' : 'Contract Time Women' }
+  }
+
+  function mixedFake(opts: { items: ScheduleItem[]; men: number; women: number; records?: unknown[]; limitRefuses?: boolean }) {
+    const state = { items: [...opts.items] }
+    const log = { notices: [] as Array<{ id: string; req: any }>, single: [] as unknown[], limits: [] as any[], setCourts: [] as any[], cancels: [] as any[], posts: [] as unknown[] }
+    const ledger: ContractLedger = {}
+    const cr = {
+      schedule: async () => state.items,
+      contractTimeRecords: async () => opts.records ?? [record],
+      roster: async (eventId: number) => Array.from({ length: eventId === MEN ? opts.men : opts.women }, (_, i) => ({ org_member_id: i })),
+      contractOwner: async () => ({ owner_name: 'Bill Stride', member_id: 9, email: 'b@x.com', status: 'ok' }),
+      sendContractOwnerNotice: async (...a: unknown[]) => (log.single.push(a), {}),
+      sendMixedContractNotice: async (id: string, req: unknown) => (log.notices.push({ id, req }), {}),
+      changeHalvesLimit: async (req: any) => {
+        log.limits.push(req)
+        if (opts.limitRefuses) throw new Error('courtreserve-api POST /contract-time/halves/limit -> 409 limit_below_registered')
+        return { halves: { men: { from: 6, to: 6 - 2 * req.released_courts }, women: { from: 6, to: 6 - 2 * req.released_courts } } }
+      },
+      setCourts: async (req: any) => {
+        log.setCourts.push(req)
+        const nums = req.court_ids.map((c: string) => Number(c) - 52348)
+        state.items = state.items.map((i) => (String(i.Id) === req.res_id ? { ...i, Courts: nums.map((n: number) => `Pickleball-Court #${n}`).join(', ') } : i))
+        return { success: true }
+      },
+      cancel: async (req: any) => {
+        log.cancels.push(req)
+        state.items = state.items.filter((i) => String(i.Id) !== req.res_id)
+        return { success: true }
+      },
+      registrations: async () => [],
+    } as unknown as CourtReserveClient
+    const rest = { postEmbed: async (p: unknown) => (log.posts.push(p), 'id') }
+    const memory: ContractMemory = { load: () => ledger, save: () => {} }
+    const go = (live = true) => runContractTime(cr, { live, rest: rest as never, memory, log: () => {}, now: NOW })
+    return { log, ledger, go }
+  }
+
+  const bothHalves = (iso: string, men = [1], women = [2, 3]) => [half(1, MEN, iso, men), half(2, WOMEN, iso, women)]
+
+  it('pairs the two halves from the record into ONE row with the contract total of 3 courts', async () => {
+    const f = mixedFake({ items: bothHalves(in40h), men: 2, women: 6 })
+    const r = await f.go(false)
+    expect(r.rows).toHaveLength(1)
+    expect(r.rows[0]).toMatchObject({ contract_id: '7', courts: 3, registrants: 8 })
+  })
+
+  it('6 women + 2 men on 3 courts: 2 full, 1 at risk, and ONE notice for the contract at 48h', async () => {
+    const f = mixedFake({ items: bothHalves(in40h), men: 2, women: 6 })
+    await f.go()
+    expect(f.log.single).toHaveLength(0)
+    expect(f.log.notices).toHaveLength(1)
+    expect(f.log.notices[0].id).toBe('7')
+    const halves = f.log.notices[0].req.halves as Array<Record<string, number>>
+    expect(halves.map((h) => h.event_id)).toEqual([MEN, WOMEN])
+    expect(halves.reduce((a, h) => a + h.players_signed_up, 0)).toBe(8)
+    expect(halves.reduce((a, h) => a + h.courts, 0)).toBe(3)
+    expect(halves.reduce((a, h) => a + h.courts_at_risk, 0)).toBe(1)
+    await f.go()
+    expect(f.log.notices).toHaveLength(1)
+  })
+
+  it('6 women + 2 men on 3 courts at 24h: no release, because the women would exceed the new limit', async () => {
+    const f = mixedFake({ items: bothHalves(in20h), men: 2, women: 6 })
+    f.ledger['1'] = { event_id: MEN, date: '2026-11-24', n48: { at: 'x' } }
+    const r = await f.go()
+    expect(f.log.limits).toHaveLength(0)
+    expect(f.log.setCourts).toHaveLength(0)
+    expect(f.log.cancels).toHaveLength(0)
+    expect(r.rows[0].plan?.released).toBe(0)
+    expect(r.rows[0].outcome).toMatch(/release withheld/)
+  })
+
+  it('4 + 4 on 3 courts at 24h: gives one court back, lowers BOTH limits by 2, then ONE notice', async () => {
+    const f = mixedFake({ items: bothHalves(in20h), men: 4, women: 4 })
+    f.ledger['1'] = { event_id: MEN, date: '2026-11-24', n48: { at: 'x' } }
+    const r = await f.go()
+    expect(r.failures).toBe(0)
+    expect(f.log.limits).toEqual([{ date: '11/24/2026', men: { event_id: MEN, occurrence_id: 1 }, women: { event_id: WOMEN, occurrence_id: 2 }, released_courts: 1 }])
+    // the women's half held 2 and 3, the men's held 1: the highest court that leaves each half a court goes
+    expect(f.log.setCourts).toEqual([{ res_id: '2', court_ids: ['52350'], max_people: 4, event_id: String(WOMEN) }])
+    expect(f.log.notices).toHaveLength(1)
+    const halves = f.log.notices[0].req.halves as Array<Record<string, number>>
+    expect(halves.reduce((a, h) => a + h.courts_released, 0)).toBe(1)
+  })
+
+  it('a refused limit change releases nothing and sends nothing', async () => {
+    const f = mixedFake({ items: bothHalves(in20h), men: 4, women: 4, limitRefuses: true })
+    f.ledger['1'] = { event_id: MEN, date: '2026-11-24', n48: { at: 'x' } }
+    const r = await f.go()
+    expect(r.failures).toBe(1)
+    expect(f.log.setCourts).toHaveLength(0)
+    expect(f.log.cancels).toHaveLength(0)
+    expect(f.log.notices).toHaveLength(0)
+  })
+
+  it('0 + 0 at 24h gives every court back: both halves are cancelled, one notice', async () => {
+    const f = mixedFake({ items: bothHalves(in20h), men: 0, women: 0 })
+    f.ledger['1'] = { event_id: MEN, date: '2026-11-24', n48: { at: 'x' } }
+    await f.go()
+    expect(f.log.cancels).toHaveLength(2)
+    expect(f.log.limits).toHaveLength(0)
+    expect(f.log.notices).toHaveLength(1)
+  })
+
+  it('a record without the mixed field (older service) is skipped and Ron is told once', async () => {
+    const f = mixedFake({ items: bothHalves(in20h), men: 0, women: 0, records: [{ id: 7, courts: 3, cr_event_id: MEN }] })
+    const r = await f.go()
+    expect(r.rows[0].outcome).toMatch(/^SKIPPED/)
+    expect(f.log.cancels).toHaveLength(0)
+    expect(f.log.notices).toHaveLength(0)
+    expect(f.log.posts).toHaveLength(2) // one per half, each once
+    await f.go()
+    expect(f.log.posts).toHaveLength(2)
+  })
+
+  it('a mixed half whose other half has no occurrence is skipped', async () => {
+    const f = mixedFake({ items: [half(1, MEN, in20h, [1])], men: 0, women: 0 })
+    const r = await f.go()
+    expect(r.rows[0].outcome).toMatch(/^SKIPPED.*other half/)
+    expect(f.log.cancels).toHaveLength(0)
+    expect(f.log.notices).toHaveLength(0)
+  })
+
+  it('the record and the calendar disagreeing on the court count is skipped', async () => {
+    const f = mixedFake({ items: bothHalves(in20h, [1], [2]), men: 0, women: 0 })
+    const r = await f.go()
+    expect(r.rows[0].outcome).toMatch(/^SKIPPED/)
+    expect(f.log.cancels).toHaveLength(0)
+  })
+
+  it('a pair is never paired by name: with no mixed record the halves are two ordinary contracts', async () => {
+    const f = mixedFake({ items: bothHalves(in40h), men: 0, women: 0, records: [] })
+    const r = await f.go(false)
+    expect(r.rows).toHaveLength(2)
+  })
+
+  it('an unreadable contract record stops the run rather than judging halves alone', async () => {
+    const f = mixedFake({ items: bothHalves(in40h), men: 0, women: 0 })
+    const cr = { schedule: async () => bothHalves(in40h), contractTimeRecords: async () => { throw new Error('503') } } as unknown as CourtReserveClient
+    await expect(runContractTime(cr, { live: true, rest: null, memory: { load: () => ({}), save: () => {} }, log: () => {}, now: NOW })).rejects.toThrow(/contract records/)
+    expect(f.log.cancels).toHaveLength(0)
+  })
+
+  it('three releases in a row for ONE contract is one streak, counted on the contract', () => {
+    const l: ContractLedger = {}
+    for (const [i, d] of ['2026-11-03', '2026-11-10', '2026-11-17'].entries()) {
+      l[String(i + 1)] = { event_id: MEN, contract_id: '7', date: d, seen24: true, w24: { at: 'x', released: 1, kept: 2, emailed: true } }
+    }
+    expect(releaseStreak(l, MEN).run).toBe(3)
   })
 })

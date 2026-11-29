@@ -242,3 +242,54 @@ export interface ContractOwnerNoticeResult {
   suppressed?: boolean
   [key: string]: unknown
 }
+
+/**
+ * One row of `GET /contract-time?active=true`. `mixed`, `mens_event_id`, `womens_event_id` and
+ * `odd_court_half` come from the contract record (courtreserve-api #1040) — a row WITHOUT a `mixed`
+ * key is from a service that predates them, and its pairing is unknown.
+ */
+export interface ContractTimeRecord {
+  id: number | string
+  courts?: number | null
+  cr_event_id?: number | string | null
+  mixed?: boolean | null
+  mens_event_id?: number | string | null
+  womens_event_id?: number | string | null
+  odd_court_half?: 'men' | 'women' | null
+}
+
+/** One half's facts in a mixed-contract notice; the service sums the five counts across both. */
+export interface ContractHalfFacts {
+  event_id: number
+  players_signed_up: number
+  courts: number
+  courts_at_risk: number
+  courts_released: number
+  courts_kept_under_4: number
+}
+
+/** `POST /contract-time/{contract_id}/owner-notice` — one email per mixed contract. */
+export interface MixedContractNoticeRequest {
+  occurrence_date: string // YYYY-MM-DD
+  checkpoint: ContractCheckpoint
+  halves: ContractHalfFacts[]
+}
+
+export interface ContractHalfRef {
+  event_id: number
+  occurrence_id: number
+}
+
+/** `POST /contract-time/halves/limit` — lower BOTH halves' caps by 2 per released court, or neither. */
+export interface HalvesLimitRequest {
+  date: string // M/D/YYYY
+  men: ContractHalfRef
+  women: ContractHalfRef
+  released_courts: number
+  dry_run?: boolean
+}
+
+export interface HalvesLimitResult {
+  halves: { men: { from: number; to: number }; women: { from: number; to: number } }
+  [key: string]: unknown
+}

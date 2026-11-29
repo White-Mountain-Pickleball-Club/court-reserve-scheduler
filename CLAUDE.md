@@ -225,6 +225,15 @@ not full is at risk — the owner (the event's "Contract Time Owner" field, read
 (Ron, 2026-11-22). The release is re-read and must show the courts and cap, or nothing is emailed. A
 release is **withheld** (and Ron alerted) when the 48h warning was never sent. Empty/ambiguous owner →
 alert, no email. Three occurrences in a row with a release → one alert to Ron; the job ends nothing.
+**Mixed contracts (#147, D-0352):** two events (men's + women's) under ONE contract record are paired from
+`GET /contract-time` (`mixed`, `mens_event_id`, `womens_event_id`, `odd_court_half`) — never by name — and judged as
+one: sign-ups summed against 4 × all the contract's courts, ONE notice per contract, the 24h give-back lowers both
+limits by 2 per court through `POST /contract-time/halves/limit` (a refusal releases nothing), and the
+three-weeks count is per contract. A release is turned into none when a half would exceed its new limit or lose its
+last court. A record with no `mixed` field, a half with no partner occurrence, or a court count that disagrees with
+the record is **skipped and alarmed once** — never judged as a contract of its own. An unreadable record read stops
+the run. `state/contract-time-held.json` now only covers an event the record does not resolve. **Not built yet:**
+the one-court growth at 24h (needs a growth notice the service does not have).
 Ledger: `state/contract-time-ledger.json`. **Dry unless `--live` AND `state/contract-time-approved.json`
 exists** (the record of Ron's press on the words card). `cli.ts contract-time` is the dry run.
 

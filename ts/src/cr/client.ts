@@ -16,6 +16,10 @@ import type {
   ContractOwner,
   ContractOwnerNoticeRequest,
   ContractOwnerNoticeResult,
+  ContractTimeRecord,
+  MixedContractNoticeRequest,
+  HalvesLimitRequest,
+  HalvesLimitResult,
 } from './types'
 import type { FixedEvent } from '../policy'
 
@@ -189,6 +193,28 @@ export class CourtReserveClient {
   /** Email the Contract Time owner. Idempotent per (event, date, checkpoint) on the service side. */
   sendContractOwnerNotice(eventId: number, req: ContractOwnerNoticeRequest): Promise<ContractOwnerNoticeResult> {
     return this.request<ContractOwnerNoticeResult>('POST', `/events/${eventId}/contract-owner/notice`, req)
+  }
+
+  /**
+   * The accepted Contract Time records, which say which two events are halves of ONE mixed contract
+   * (courtreserve-api #1040). Read-only. Pairing never comes from event names.
+   */
+  async contractTimeRecords(): Promise<ContractTimeRecord[]> {
+    const data = await this.request<{ items?: ContractTimeRecord[] }>('GET', '/contract-time?active=true')
+    if (!Array.isArray(data?.items)) {
+      throw new Error(`courtreserve-api GET /contract-time -> no \`items\` array: ${JSON.stringify(data ?? null).slice(0, 200)}`)
+    }
+    return data.items
+  }
+
+  /** One email for a whole mixed contract; idempotent per (contract, date, checkpoint) on the service. */
+  sendMixedContractNotice(contractId: string, req: MixedContractNoticeRequest): Promise<ContractOwnerNoticeResult> {
+    return this.request<ContractOwnerNoticeResult>('POST', `/contract-time/${encodeURIComponent(contractId)}/owner-notice`, req)
+  }
+
+  /** Lower both halves' caps by 2 per released court — both or neither (409 names the refusal). */
+  changeHalvesLimit(req: HalvesLimitRequest): Promise<HalvesLimitResult> {
+    return this.request<HalvesLimitResult>('POST', '/contract-time/halves/limit', req)
   }
 
   /** Move one member between two occurrences of one event. See MoveRegistrantRequest. */
