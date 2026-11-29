@@ -5,6 +5,17 @@
 > and the GitHub issues/PRs linked below.
 
 ---
+## 2026-11-29 — mixed Contract Time judged as one contract ([#147](https://github.com/notronwest/CourtReserve-Scheduler/issues/147))
+
+`ts/src/jobs/contractTime.ts` pairs a mixed contract's two halves from `GET /contract-time` (`indexRecords`,
+`resolveUnits`) and judges them together (`planMixed`): combined fullness, one notice per contract
+(`POST /contract-time/{id}/owner-notice`), 24h give-back through `POST /contract-time/halves/limit` first and
+the court release second, per-contract streak. Unresolved pairs (no `mixed` field, partner missing, court count
+disagrees with the record) are skipped and alarmed once; an unreadable record read stops the run. Tests in
+`ts/tests/contractTime.test.ts`. **Open:** one-court growth at 24h (Ron's 11-27 rule; free) is not built — the
+service has no growth notice; filed as its own card. After merge + `./setup.sh`, run `cli.ts contract-time`
+dry and confirm Bill's pair lists as one contract with 3 courts, then `contract-time-held.json` can go.
+---
 ## 2026-11-23 — a start time with seconds no longer kills the morning run ([#139](https://github.com/notronwest/CourtReserve-Scheduler/issues/139))
 
 `resolveFixedEvents` (`ts/src/fixedEvents.ts`) now reduces every row's start/end to `HH:MM` on every source
