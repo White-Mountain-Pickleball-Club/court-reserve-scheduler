@@ -23,6 +23,7 @@ import { NaiveDateTime } from '../datetime'
 import { DiscordRest } from '../discord/rest'
 import { loadPendingWaitlist, savePendingWaitlist, type WaitlistProposal } from '../discord/state'
 import { runDuplicateCleanup } from './duplicateEvents'
+import { morningTwins } from '../windowRules'
 import { CapacityMemoryError, runCapacityHeal } from './capacityDrift'
 
 interface CourtsCfg {
@@ -44,7 +45,15 @@ interface WaitlistCtx {
 
 export function buildWaitlistCtx(policy: Policy): WaitlistCtx {
   const courts = policy.courts as unknown as CourtsCfg
-  const approved = policy.approved_events as unknown as ApprovedCfg
+  // A level's Morning Crew twin (#155) is scanned too, under its own name: its sessions are
+  // that level's open play, and a waitlist on one is as real as one on the parent.
+  const approved: ApprovedCfg = { ...(policy.approved_events as unknown as ApprovedCfg) }
+  for (const t of morningTwins(policy).values()) {
+    const parent = approved[String(t.parent_id)]
+    if (parent && !(String(t.morning_event_id) in approved)) {
+      approved[String(t.morning_event_id)] = { ...parent, name: t.name }
+    }
+  }
   const wl = (policy as { waitlist?: { max_courts?: number; scan_days_ahead?: number } }).waitlist ?? {}
   const courtIdsByPref = Object.keys(courts)
     .map(Number)

@@ -237,6 +237,27 @@ the one-court growth at 24h (needs a growth notice the service does not have).
 Ledger: `state/contract-time-ledger.json`. **Dry unless `--live` AND `state/contract-time-approved.json`
 exists** (the record of Ron's press on the words card). `cli.ts contract-time` is the dry run.
 
+## Morning Crew twins — splitting open play at the free window (#155)
+
+Morning Crew is free for a session that STARTS Mon–Thu 08:00–11:59 (hard constraint 8) and $12
+otherwise, and Court Reserve holds one price per plan per event — so an open play event that runs
+both kinds of session cannot be priced right. Ron, 2026-12-01: *"Split them"*. Each mixed level gets a
+**morning twin** event (`<parent> — Morning`, Morning Crew $0), declared as
+`approved_events[<id>].morning_event_id` (or `morning_crew_twins.events[<id>]` for a parent that is not an
+approved level — Open Play Unleashed). Two functions in `ts/src/windowRules.ts`, and nothing else decides it:
+
+- **`routeEventId` (writes):** a NEW session starting inside the window is booked on the twin; anything else
+  on the parent. Called by the recommender (`add()` — Pass 0, Pass 1/2, the LLM tail), `!book` (before the
+  preview), fix-imbalance's Intermediate bookings and the 8:45 sweep's fresh bookings.
+- **`parentEventId` (reads):** every count — occurrences per day, the min gap, level saturation, "is this
+  standing session already there", waitlist scan names, fix-imbalance levels — is kept on the parent, so a
+  morning session booked on the parent BEFORE the split (members are registered on it; it stays) still
+  counts, and the twin can never become a second copy of it.
+
+`!move` edits a session on the event it is on, so a move whose old and new start are on opposite sides of
+the window, on a split level, is **refused** with what to do instead. No twin declared → identity: today's
+behaviour, and `mixedMorningCrewSeries` keeps reporting the series. The Python rollback path does not route.
+
 ## Hard Constraints (policy.json)
 
 1. No same-court overlap with existing events — enforced on **both** the daily

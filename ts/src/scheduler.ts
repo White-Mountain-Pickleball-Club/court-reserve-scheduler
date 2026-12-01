@@ -25,7 +25,7 @@ import type { AutoBookResult } from './discord/execute'
 import type { DiscordRest } from './discord/rest'
 import { resolvePolicyProvenance, type PolicyProvenance } from './policyProvenance'
 import { withRetry } from './retry'
-import { mixedMorningCrewSeries } from './windowRules'
+import { mixedMorningCrewSeries, parentEventId } from './windowRules'
 import { resolveFixedEvents as resolveFixedEventsDefault, type FixedEventsResult } from './fixedEvents'
 
 export interface SchedulerDeps {
@@ -251,7 +251,9 @@ export async function runScheduler(
       const rec = r.recommendation
       const pattern = patternEvents.find(
         (p) =>
-          p.event_id === rec.event_id &&
+          // A session routed onto a Morning Crew twin is still its pattern row's (#155).
+          p.event_id != null &&
+          parentEventId(policy, p.event_id) === parentEventId(policy, rec.event_id) &&
           p.day_of_week === target.weekdayName() &&
           isOnWeek(p, target) &&
           clockToAmPm(p.start_time) === rec.start_time,
