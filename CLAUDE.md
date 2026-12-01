@@ -441,50 +441,6 @@ stories are its `story`-labeled GitHub Issues, added to the board.
 
 
 
-<!-- wmpc-block:environments:v1 START -->
-## Deploy environments — TEST vs PR **preview** vs PROD (they differ)
-
-There are **three** running environments, not two. Know which one you're
-looking at, because they do **not** share configuration:
-
-| Environment | Comes from | Cloudflare variable scope |
-|---|---|---|
-| **TEST** | the `main` branch build | the `main`/TEST build's variables |
-| **PR preview** | **every open PR** gets its own preview deploy | the **preview** (non-production) scope — set **separately** |
-| **PROD** | the `production` branch build | the production scope |
-
-**The trap that costs real debugging time:** a PR **preview is not TEST.**
-Cloudflare builds each deploy with the variables/secrets configured for *that
-deploy's scope*, and for our Vite SPAs the `VITE_*` values are **baked into the
-bundle at build time**. So a PR preview is compiled against the **preview**
-scope's `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_APP_ENV`,
-`VITE_COACH_AI_SECRET`, `VITE_GOOGLE_CLIENT_ID`, etc. — which are configured
-independently of TEST. If any of those differ or lag, the preview points at a
-**different Supabase project / different keys / a missing secret** than TEST and
-**behaves differently for reasons that have nothing to do with the code.**
-
-**Because of this, always:**
-
-- **Name the environment** when you hand work over. Say "validate on the **PR
-  preview** (its own env-var scope, *not* TEST)" — don't let anyone assume the
-  preview equals TEST.
-- **Suspect the env vars first** when a preview misbehaves but the code looks
-  right. Confirm the preview's Supabase URL / keys / secret are the intended
-  ones *before* debugging code. `VITE_APP_ENV` and the Supabase URL are visible
-  in the running app — check them.
-- **Add any new var/secret a feature needs to the preview scope too**, not just
-  TEST/PROD. Set only in TEST → the PR preview won't have it and fails in a way
-  that looks like a code bug (and it must be in PROD before promotion).
-- **Remember `VITE_*` is build-time.** Changing a Cloudflare variable takes
-  effect only after the PR **re-builds/re-deploys** — a page refresh won't pick
-  it up.
-
-Migrations are the mirror image: a preview is **frontend-only against the live
-DB**, and a migration applies **only on merge to `main`** — so the DB the
-preview talks to is real/live, while the schema change it may depend on isn't
-there until merged (why DB and UX ship as separate PRs — see the migration
-convention).
-<!-- wmpc-block:environments:v1 END -->
 
 ## Git & gh hygiene
 
@@ -916,3 +872,59 @@ an id, a path, a repo, a component, a phase number, a bare issue number. And res
 card he has already been sent — its text, its choices or its steps — when a clause and a
 link would do. Enforcing length by throwing away a finished reply and asking for it again.
 <!-- wmpc-block:response-style:v6 END -->
+
+<!-- wmpc-block:environments:v2 START -->
+## Deploy environments — TEST vs PR **preview** vs PROD (they differ)
+
+There are **three** running environments, not two. Know which one you're
+looking at, because they do **not** share configuration:
+
+| Environment | Comes from | Cloudflare variable scope |
+|---|---|---|
+| **TEST** | the `main` branch build | the `main`/TEST build's variables |
+| **PR preview** | **every open PR** gets its own preview deploy | the **preview** (non-production) scope — set **separately** |
+| **PROD** | the `production` branch build | the production scope |
+
+**Not every app has a TEST site — read the repo's `DEPLOYMENT.md` before you
+say "test".** The table above is the shape for apps with a **separate test
+database**. An app with **one shared database** (the club dashboard is the
+example) has **no test site and never has**: only the live site and the
+per-PR preview links, and every build — PR preview and the build of `main`
+alike — reads and writes the **live** database. For such an app, never tell
+anyone to "check it on the test site"; say "the preview link on the change" or
+"live once it is promoted", and treat any preview, migration or background job
+as touching live data. Owner, 2026-11-27: *"There is and has never been a test
+site for the dashboard."*
+
+**The trap that costs real debugging time:** a PR **preview is not TEST.**
+Cloudflare builds each deploy with the variables/secrets configured for *that
+deploy's scope*, and for our Vite SPAs the `VITE_*` values are **baked into the
+bundle at build time**. So a PR preview is compiled against the **preview**
+scope's `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_APP_ENV`,
+`VITE_COACH_AI_SECRET`, `VITE_GOOGLE_CLIENT_ID`, etc. — which are configured
+independently of TEST. If any of those differ or lag, the preview points at a
+**different Supabase project / different keys / a missing secret** than TEST and
+**behaves differently for reasons that have nothing to do with the code.**
+
+**Because of this, always:**
+
+- **Name the environment** when you hand work over. Say "validate on the **PR
+  preview** (its own env-var scope, *not* TEST)" — don't let anyone assume the
+  preview equals TEST.
+- **Suspect the env vars first** when a preview misbehaves but the code looks
+  right. Confirm the preview's Supabase URL / keys / secret are the intended
+  ones *before* debugging code. `VITE_APP_ENV` and the Supabase URL are visible
+  in the running app — check them.
+- **Add any new var/secret a feature needs to the preview scope too**, not just
+  TEST/PROD. Set only in TEST → the PR preview won't have it and fails in a way
+  that looks like a code bug (and it must be in PROD before promotion).
+- **Remember `VITE_*` is build-time.** Changing a Cloudflare variable takes
+  effect only after the PR **re-builds/re-deploys** — a page refresh won't pick
+  it up.
+
+Migrations are the mirror image: a preview is **frontend-only against the live
+DB**, and a migration applies **only on merge to `main`** — so the DB the
+preview talks to is real/live, while the schema change it may depend on isn't
+there until merged (why DB and UX ship as separate PRs — see the migration
+convention).
+<!-- wmpc-block:environments:v2 END -->
