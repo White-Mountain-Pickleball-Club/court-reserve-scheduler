@@ -5,6 +5,15 @@
 > and the GitHub issues/PRs linked below.
 
 ---
+## 2026-12-02 — Morning Crew window read from the membership rules, cached ([#158](https://github.com/White-Mountain-Pickleball-Club/court-reserve-scheduler/issues/158))
+
+`ts/src/membershipRules.ts` reads the window from `courtreserve-api GET /membership-rules` (live → `state/membership-rules.json`
+cache → `policy.json` seed, alert on anything but live) and overlays it on the policy so `windowRules.ts` is unchanged. A booking
+run on the seed refuses series that straddle the window. `recommender.py` `morning_crew_rule` reads the same cache. CLAUDE.md,
+DEPLOYMENT.md `config_scope` and the tests updated. Not touched: routing a session to its morning twin (open PR #156 for #155 —
+it will need to take the window from the same overlay on merge).
+
+---
 ## 2026-11-29 — mixed Contract Time judged as one contract ([#147](https://github.com/notronwest/CourtReserve-Scheduler/issues/147))
 
 `ts/src/jobs/contractTime.ts` pairs a mixed contract's two halves from `GET /contract-time` (`indexRecords`,

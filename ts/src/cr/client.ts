@@ -22,6 +22,7 @@ import type {
   HalvesLimitResult,
 } from './types'
 import type { FixedEvent } from '../policy'
+import type { MembershipRulesPayload } from '../membershipRules'
 
 /**
  * HTTP client for the `courtreserve-api` service — the fleet's single Court Reserve
@@ -66,6 +67,19 @@ export class CourtReserveClient {
       )
     }
     return items
+  }
+
+  /** The plans' price lists (`GET /membership-rules`). The caller picks out what it needs
+   *  (`membershipRules.ts` reads the Morning Crew window); a payload with no `plans` object is a
+   *  FAILED read and throws, so a quiet empty answer never reads as "no window". */
+  async membershipRules(): Promise<MembershipRulesPayload> {
+    const data = await this.request<MembershipRulesPayload>('GET', '/membership-rules')
+    if (!data || typeof data.plans !== 'object' || data.plans === null) {
+      throw new Error(
+        `courtreserve-api GET /membership-rules -> no \`plans\` object: ${JSON.stringify(data ?? null).slice(0, 200)}`,
+      )
+    }
+    return data
   }
 
   /** What the booking robot recorded for the standing pattern in `[from, to]` (YYYY-MM-DD),

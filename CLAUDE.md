@@ -132,6 +132,17 @@ booking paths record what they book in `courtreserve.standing_bookings_ledger` (
 unreadable = `ledger_down` (books nothing absent). Dates inside `ledger_started_on` + 14 days read
 absent as `removed`. `removed`/`made_way` are shown once (`state/pattern-gaps-reported.json`).
 
+## The Morning Crew window (#158)
+
+The window (Mon–Thu 08:00 up to 12:00 today) is **not** `policy.json`'s number any more: it is the
+Morning Crew plan's `open_play` `time_window` price rule, read from `courtreserve-api
+GET /membership-rules` (`ts/src/membershipRules.ts`) with the same ladder as the standing pattern
+(D-0056): **live** (cached to `state/membership-rules.json`) → **cache** (alerts) → **seed**
+(`policy.json` `8_morning_crew_window_not_mixed`, alerts). On the seed — no live read and no cache —
+a booking run refuses every series that straddles the window rather than book from a guess. The
+Python rollback (`recommender.py` `morning_crew_rule`) reads the same cache file, falling back to
+`policy.json` only when it is absent.
+
 ## How many people fit — the court→capacity table
 
 **One court holds 5, two hold 10, three hold 14, four hold 18. Every session has a
