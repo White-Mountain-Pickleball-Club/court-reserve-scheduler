@@ -128,7 +128,14 @@ export async function resolveMorningCrewWindow(
       try {
         const cache = JSON.parse(readFileSync(cachePath, 'utf8')) as MembershipRulesCache
         const w = cache?.window
-        if (w && Array.isArray(w.days) && HHMM.test(w.window_start) && HHMM.test(w.window_end)) {
+        if (
+          w &&
+          Array.isArray(w.days) &&
+          w.days.length > 0 &&
+          w.days.every((d) => DAY_NAMES.includes(d)) &&
+          HHMM.test(w.window_start) &&
+          HHMM.test(w.window_end)
+        ) {
           return {
             window: w,
             source: 'cache',
