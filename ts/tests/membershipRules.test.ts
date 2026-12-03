@@ -9,7 +9,7 @@ import {
   withMorningCrewWindow,
   type MembershipRulesPayload,
 } from '../src/membershipRules'
-import { inMorningCrewWindow, mixedMorningCrewSeries } from '../src/windowRules'
+import { inMorningCrewWindow, mixedMorningCrewSeries, routeEventId } from '../src/windowRules'
 import { loadPolicy, type FixedEvent } from '../src/policy'
 import type { CourtReserveClient } from '../src/cr/client'
 
@@ -87,6 +87,24 @@ describe('Morning Crew window from /membership-rules (#158)', () => {
     const after = withMorningCrewWindow(policy, (await resolveMorningCrewWindow(fakeCr(async () => payload('08:00', '09:00')), policy, { dir })).window)
     expect(inMorningCrewWindow(after, 'Monday', '10:00')).toBe(false)
     expect(mixedMorningCrewSeries(after, rows)).toEqual(['OP'])
+  })
+
+  it('a window changed in the list changes which event a session is routed to', async () => {
+    const INTERMEDIATE = 1931656
+    const TWIN = 9_000_001
+    const approved = JSON.parse(JSON.stringify(policy.approved_events)) as Record<string, Record<string, unknown>>
+    approved[String(INTERMEDIATE)].morning_event_id = TWIN
+    const twinned = { ...policy, approved_events: approved }
+    const routedUnder = async (p: MembershipRulesPayload) =>
+      routeEventId(
+        withMorningCrewWindow(twinned, (await resolveMorningCrewWindow(fakeCr(async () => p), twinned, { dir })).window),
+        INTERMEDIATE,
+        'Monday',
+        '10:00',
+      )
+    expect(await routedUnder(payload())).toBe(TWIN)
+    expect(await routedUnder(payload('08:00', '09:00'))).toBe(INTERMEDIATE)
+    expect(await routedUnder(payload('08:00', '12:00', [1, 2, 3]))).toBe(INTERMEDIATE)
   })
 
   it('the Python rollback reads the same cache file', async () => {
