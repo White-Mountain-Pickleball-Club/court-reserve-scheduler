@@ -14,6 +14,7 @@ import type { ScheduleItem } from '../cr/types'
 import { loadPolicy, type Policy } from '../policy'
 import { fileCourtsWrittenMemory } from './patternGaps'
 import { NaiveDateTime } from '../datetime'
+import { parentEventId, routeEventId } from '../windowRules'
 import { isCancelled, parseCourtNums } from '../availability'
 import { personChangedCourts, personWinsLine, pruneWritten, rememberCourts, saveWritten, type CourtsWritten, type CourtsWrittenMemory } from '../personWins'
 
@@ -64,7 +65,8 @@ function buildCtx(policy: Policy): Ctx {
 }
 
 function levelOf(ctx: Ctx, item: ScheduleItem): string | null {
-  const eid = String(item.EventId ?? '')
+  // A session on a level's Morning Crew twin is that level's (#155).
+  const eid = item.EventId == null ? '' : String(parentEventId(ctx.policy, Number(item.EventId)))
   return eid in ctx.approved ? ctx.approved[eid].level : null
 }
 
@@ -234,7 +236,8 @@ export function planChanges(ctx: Ctx, analyses: DayAnalysis[], log: (m: string) 
         action: 'book',
         date_str: dateStr,
         dow,
-        event_id: ctx.intEventId,
+        // Booked on the Intermediate morning twin when it starts in Morning Crew's window (#155).
+        event_id: routeEventId(ctx.policy, ctx.intEventId, dow, startDt.formatHm()),
         start_time: startDt.formatTime(),
         end_time: endDt.formatTime(),
         court_id: courtId,
@@ -263,7 +266,8 @@ export function planChanges(ctx: Ctx, analyses: DayAnalysis[], log: (m: string) 
         action: 'book',
         date_str: dateStr,
         dow,
-        event_id: ctx.intEventId,
+        // Booked on the Intermediate morning twin when it starts in Morning Crew's window (#155).
+        event_id: routeEventId(ctx.policy, ctx.intEventId, dow, startDt.formatHm()),
         start_time: startDt.formatTime(),
         end_time: endDt.formatTime(),
         court_id: courtId,

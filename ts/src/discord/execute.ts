@@ -13,6 +13,8 @@ import type { CourtReserveClient } from '../cr/client'
 import type { CrActionResult, ScheduleItem } from '../cr/types'
 import type { BookParams, MoveParams } from '../llm/parser'
 import type { RecommendationDict } from '../recommender'
+import type { Policy } from '../policy'
+import { parentEventId } from '../windowRules'
 import type { DiscordRest } from './rest'
 import type { ListenerState, PendingApproval, WaitlistProposal } from './state'
 import {
@@ -36,6 +38,9 @@ export interface ExecDeps {
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   log?: (msg: string) => void
+  /** The live policy. Optional for tests; when given, `!move` matches a session on its
+   *  morning twin as well as its parent (#155). */
+  policy?: Policy
 }
 
 const noop = () => {}
@@ -361,9 +366,13 @@ export async function executeMove(deps: ExecDeps, params: MoveParams): Promise<v
 
   const items = (await cr.schedule(targetDate, targetDate)) as ScheduleItem[]
   const targetHhmm = to24h(currentStart)
+  // The session may sit on the level's morning twin rather than the event the parser named
+  // (#155): match on the family, then move it on the event it is ACTUALLY on.
+  const family = (id: unknown): string =>
+    deps.policy && Number.isFinite(Number(id)) ? String(parentEventId(deps.policy, Number(id))) : String(id ?? '')
   const match = items.find(
     (it) =>
-      String(it.EventId ?? '') === String(eventId) &&
+      family(it.EventId) === family(eventId) &&
       (it.StartDateTime ?? '').slice(11, 16) === targetHhmm,
   )
 
@@ -384,7 +393,7 @@ export async function executeMove(deps: ExecDeps, params: MoveParams): Promise<v
   log(`Move: ${eventName} occ_id=${occurrenceId} ${targetDate} ${currentStart} → ${newDate} ${newStart}`)
   const result = await callCr(() =>
     cr.move({
-      event_id: String(eventId),
+      event_id: String(match.EventId ?? eventId),
       occurrence_id: String(occurrenceId),
       current_date: targetDate,
       new_date: newDate,

@@ -5,6 +5,21 @@
 > and the GitHub issues/PRs linked below.
 
 ---
+## 2026-12-01 — open play split at Morning Crew's free window: morning twins ([#155](https://github.com/White-Mountain-Pickleball-Club/court-reserve-scheduler/issues/155))
+
+Built in an interactive session at Ron's ask (card taken off Mr. Robot's lane). `ts/src/windowRules.ts`
+gains `routeEventId` (writes: a session starting Mon–Thu 08:00–11:59 goes on the level's
+`morning_event_id`) and `parentEventId` (reads: every count/match is by family). Wired into the recommender
+(`add()`, existing-item counts, LLM re-validate), `!book` (before preview), `!move` (family match; refuses a
+move across the window on a split level), waitlist scan (twins scanned under their own name),
+fix-imbalance (levels by family, Intermediate bookings routed), the 8:45 sweep (reads by family, fresh
+bookings routed, widen uses the occurrence's own event) and the scheduler's standing-ledger lookup. Open
+Play Unleashed is booked only by standing-pattern rows pinning 2337796, so it gets its twin through
+`policy.json` `morning_crew_twins` (kept out of `approved_events`). Tests: `ts/tests/morningCrewTwins.test.ts`
+(24). **Inert until twin ids are in `policy.json`.** **Open (live step):** create the five twins on the
+mini via courtreserve-api copy-create (`<parent> — Morning`, Morning Crew visible/open/$0, read back), put the
+ids in `policy.json`, release, dry run; then each parent's Morning Crew → $12 once its last in-window
+session has passed. The Python rollback path does not route.
 ## 2026-12-02 — Morning Crew window read from the membership rules, cached ([#158](https://github.com/White-Mountain-Pickleball-Club/court-reserve-scheduler/issues/158))
 
 `ts/src/membershipRules.ts` reads the window from `courtreserve-api GET /membership-rules` (live → `state/membership-rules.json`

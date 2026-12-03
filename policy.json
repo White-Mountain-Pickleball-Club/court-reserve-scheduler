@@ -108,6 +108,16 @@
     }
   },
   "approved_events_womens_flag_note": "Entries flagged womens:true share a 'level' with a co-ed event. Any map built as {level -> event_id} by iteration is LAST-WINS and will silently resolve that level to the women's id. fix_imbalance.py (_BY_LEVEL) and ts/src/jobs/fixImbalance.ts (buildCtx) therefore skip womens entries. recommender.py is unaffected: it hardcodes its own APPROVED_EVENTS at line 24 and never reads this block, which contradicts governance.eventid_whitelist_change_policy.",
+  "approved_events_morning_twin_note": "Optional per level: morning_event_id (#155, Ron 2026-12-01 \"Split them\"). A session whose START is inside hard_constraints.8_morning_crew_window_not_mixed is booked on that id (the level's '<name> \u2014 Morning' twin, Morning Crew $0); every other session stays on the level's own id (Morning Crew $12). Absent = today's behaviour, and the series stays on the mixed-series report. Read ONLY through ts/src/windowRules.ts routeEventId (writes) and parentEventId (reads: counts, gaps, level, standing-session matching). Sessions booked on the parent before the twin existed stay there; no registration is moved.",
+  "morning_crew_twins": {
+    "note": "Morning twins for parents the standing pattern books that are NOT approved open-play levels (#155). Open Play Unleashed (2337796) is booked only by courtreserve.fixed_events rows that pin its event id; adding it to approved_events would widen the !book vocabulary, the waitlist scan and the imbalance level map, a whitelist change of its own. Same field and same rule as approved_events[*].morning_event_id. null = no twin yet.",
+    "events": {
+      "2337796": {
+        "name": "Open Play Unleashed",
+        "morning_event_id": null
+      }
+    }
+  },
   "fixed_events": {
     "note": "Recurring weekly events that are always on the schedule. Used by the recommender for saturation calculations and to avoid recommending conflicting events. Courts and max_participants are informational.",
     "status": "ACTIVE",

@@ -22,7 +22,8 @@ import {
 } from '../availability'
 import { COURTS } from '../recommender'
 import { loadPolicy, type Policy } from '../policy'
-import { parseBookCommand, parseMoveCommand, type BookParams } from '../llm/parser'
+import { parseBookCommand, parseMoveCommand, type BookParams, type MoveParams } from '../llm/parser'
+import { routeEvent, routeEventId, twinFor } from '../windowRules'
 import {
   loadState,
   saveState,
@@ -74,6 +75,7 @@ function execDeps(ctx: ListenerCtx): ExecDeps {
     saveState: () => saveState(ctx.paths.state, ctx.state),
     clearPending: () => clearPending(ctx.paths.pending),
     log: ctx.log,
+    policy: ctx.policy,
   }
 }
 
@@ -242,6 +244,13 @@ async function handleMove(ctx: ListenerCtx, text: string): Promise<void> {
     return
   }
 
+  const crossing = moveCrossesMorningWindow(ctx.policy, params)
+  if (crossing) {
+    ctx.log(`!move refused: ${crossing.split('\n')[0]}`)
+    await ctx.rest.postMessage(crossing)
+    return
+  }
+
   const approved = (ctx.policy.approved_events ?? {}) as Record<string, { level?: string }>
   const level = approved[String(params.event_id)]?.level ?? ''
   params.level = level
@@ -275,6 +284,55 @@ async function handleMove(ctx: ListenerCtx, text: string): Promise<void> {
   ctx.state.pending_move_params = params
   saveState(ctx.paths.state, ctx.state)
   ctx.log(`Move preview posted (msg_id=${msgId})`)
+}
+
+// ── Morning Crew routing for !book / !move (#155) ─────────────────────────────
+
+function weekdayAndClock(date: unknown, time: unknown): { day: string; hm: string } | null {
+  try {
+    const ymd = NaiveDateTime.parseDate(String(date)).formatYmd()
+    const hm = to24h(String(time))
+    return { day: NaiveDateTime.fromYMDHM(ymd, hm).weekdayName(), hm }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * `!book` through the shared routing rule: the parser only knows the approved (parent)
+ * events, so a session starting inside Morning Crew's window is moved onto the level's
+ * morning twin here, before the court check and the preview — what is previewed is what is
+ * booked. No twin declared, or unreadable times: unchanged.
+ */
+export function routeBookParams(policy: Policy, params: BookParams): BookParams {
+  if (!params.event_id) return params
+  const at = weekdayAndClock(params.date, params.start_time)
+  if (!at) return params
+  const r = routeEvent(policy, params.event_id, params.event_name ?? '', at.day, at.hm)
+  return r.event_id === params.event_id ? params : { ...params, event_id: r.event_id, event_name: r.event_name }
+}
+
+/**
+ * A move edits the occurrence where it is, on its own event — it cannot carry a session
+ * from the parent to the morning twin or back, and rebooking would move members'
+ * registrations, which this never does. So a move whose old and new start fall on opposite
+ * sides of Morning Crew's window, for a level that has a twin, is refused with what to do
+ * instead. Returns the message to post, or null when the move is fine.
+ */
+export function moveCrossesMorningWindow(policy: Policy, params: MoveParams): string | null {
+  if (!params.event_id || !twinFor(policy, params.event_id)) return null
+  const from = weekdayAndClock(params.date, params.current_start_time)
+  const to = weekdayAndClock(params.new_date ?? params.date, params.new_start_time)
+  if (!from || !to) return null
+  const a = routeEventId(policy, params.event_id, from.day, from.hm)
+  const b = routeEventId(policy, params.event_id, to.day, to.hm)
+  if (a === b) return null
+  return (
+    `❌ Not moved: ${params.current_start_time} → ${params.new_start_time} crosses Morning Crew's free window ` +
+    '(sessions starting Mon–Thu 8:00–11:59 are free for Morning Crew and sit on their own morning event).\n' +
+    'A move keeps the session on the event it is on, so it would be priced wrong. ' +
+    'Book the new time with `!book` instead, and remove the old one by hand if nobody is registered on it.'
+  )
 }
 
 // ── !book court guard ─────────────────────────────────────────────────────────
@@ -405,6 +463,9 @@ async function handleBook(ctx: ListenerCtx, text: string): Promise<void> {
     )
     return
   }
+
+  // A session starting inside Morning Crew's free window goes on the level's morning twin (#155).
+  params = routeBookParams(ctx.policy, params)
 
   const check = await resolveCourt(ctx, params)
   if (!check.ok) {

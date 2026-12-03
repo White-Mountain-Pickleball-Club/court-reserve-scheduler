@@ -74,6 +74,7 @@ import { fixedEventsStateDir, resolveFixedEvents } from '../fixedEvents'
 import { COURTS } from '../recommender'
 import { freeCourts, isCancelled, occupiedSlots, parseCourtNums, type OccupiedSlot } from '../availability'
 import { isOnWeek, type FixedEvent, type Policy } from '../policy'
+import { parentEventId, routeEventId } from '../windowRules'
 import { capForCourts, loadParticipantLimits, type ParticipantLimits } from '../capacity'
 import {
   personChangedCourts,
@@ -198,9 +199,20 @@ export function matchesPattern(itemName: string | undefined, patternName: string
  * Either one is enough. Matching MORE is the safe direction here — a false match leaves a
  * slot alone, a false miss books a duplicate in front of members.
  */
-export function isSession(item: ScheduleItem, p: Pick<FixedEvent, 'name' | 'event_id'>): boolean {
+export function isSession(
+  item: ScheduleItem,
+  p: Pick<FixedEvent, 'name' | 'event_id'>,
+  /** Maps an event id to its family (`parentEventId`), so a session on the level's Morning
+   *  Crew twin is the pattern's own session as much as one on the parent (#155). */
+  family: (id: number) => number = (id) => id,
+): boolean {
   const itemEvent = Number(item.EventId)
-  if (p.event_id && Number.isFinite(itemEvent) && itemEvent > 0 && itemEvent === Number(p.event_id)) {
+  if (
+    p.event_id &&
+    Number.isFinite(itemEvent) &&
+    itemEvent > 0 &&
+    family(itemEvent) === family(Number(p.event_id))
+  ) {
     return true
   }
   return matchesPattern(item.EventName, p.name)
@@ -556,8 +568,27 @@ export async function runPatternGaps(
 
   // `{ log }` so this job's own log carries the reader's lines too — the retired-row
   // skip and the other-place skip (D-0323) were otherwise written to a no-op logger.
-  const resolved = await resolveFixedEvents(cr, deps.policy, { log })
-  const patternsLive = resolved.source === 'live'
+  const resolvedRaw = await resolveFixedEvents(cr, deps.policy, { log })
+  const patternsLive = resolvedRaw.source === 'live'
+  // Morning Crew twins (#155): every READ below is by family, so a session on a level's
+  // morning twin is the standing session as much as one on its parent — including the
+  // morning sessions booked on the parent before the split, which stay where they are.
+  // Only the WRITE (a fresh booking) is routed, onto the twin when it starts in the window.
+  const family = (id: number): number => parentEventId(deps.policy, id)
+  const resolved = {
+    ...resolvedRaw,
+    events: resolvedRaw.events.map((p) =>
+      p.event_id != null && family(Number(p.event_id)) !== Number(p.event_id)
+        ? { ...p, event_id: family(Number(p.event_id)) }
+        : p,
+    ),
+  }
+  const byFamily = (list: readonly ScheduleItem[]): ScheduleItem[] =>
+    list.map((i) =>
+      i.EventId != null && family(Number(i.EventId)) !== Number(i.EventId)
+        ? { ...i, EventId: family(Number(i.EventId)) }
+        : i,
+    )
   if (!patternsLive) {
     log(`standing patterns came from ${resolved.source}, not a live read — nothing will be booked`)
   }
@@ -570,7 +601,8 @@ export async function runPatternGaps(
   const lastSeen = seenDates[seenDates.length - 1].formatDate()
 
   // One fetch for the whole horizon: 14 single-day calls would be 14 chances to half-fail.
-  const items = await cr.schedule(dates[0].formatDate(), lastSeen)
+  const rawItems = await cr.schedule(dates[0].formatDate(), lastSeen)
+  const items = byFamily(rawItems)
   // Memory is only trusted alongside a live pattern set: a cached or seeded set could mark
   // a retired session's hole as "seen", and nothing is booked on such a run anyway.
   const prior = deps.memory?.load() ?? null
@@ -653,7 +685,7 @@ export async function runPatternGaps(
     try {
       if (gap.has_courts === 0) {
         const res = (await cr.book({
-          event_id: String(gap.event_id),
+          event_id: String(routeEventId(deps.policy, gap.event_id, gap.day_of_week, gap.start_time)),
           date: gap.date,
           start_time: clockToAmPm(gap.start_time),
           end_time: clockToAmPm(gap.end_time),
@@ -682,12 +714,12 @@ export async function runPatternGaps(
         )
       } else {
         // Already there on too few courts: widen the occurrence, never book a second one.
-        const existing = items.find(
+        const existing = rawItems.find(
           (i) =>
             i.StartDateTime &&
             NaiveDateTime.fromISO(i.StartDateTime).formatYmd() === date.formatYmd() &&
             NaiveDateTime.fromISO(i.StartDateTime).formatHm() === gap.start_time &&
-            isSession(i, pattern) &&
+            isSession(i, pattern, family) &&
             !isCancelled(i),
         )
         if (!existing?.Id) {
@@ -710,7 +742,8 @@ export async function runPatternGaps(
           res_id: String(existing.Id),
           court_ids: all,
           max_people: cap,
-          event_id: String(gap.event_id),
+          // The event the occurrence is ACTUALLY on — the parent or its morning twin (#155).
+          event_id: String(existing.EventId ?? gap.event_id),
         })) as { success?: boolean; error?: string }
         if (res?.success === false) {
           gap.status = 'failed'
@@ -744,7 +777,7 @@ export async function runPatternGaps(
     // removed by hand at 9:00 would never have been seen, and would be booked again tomorrow.
     if (gaps.some((g) => g.status === 'booked' || g.status === 'widened')) {
       try {
-        const after = await cr.schedule(dates[0].formatDate(), lastSeen)
+        const after = byFamily(await cr.schedule(dates[0].formatDate(), lastSeen))
         ledger = recordSeen(ledger, resolved.events, after, seenDates)
       } catch (e) {
         log(`could not re-read the calendar after booking (${e instanceof Error ? e.message : String(e)}) — today's bookings are not remembered yet`)

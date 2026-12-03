@@ -77,7 +77,115 @@ export function mixedMorningCrewSeries(
   }
   const out: string[] = []
   for (const g of groups.values()) {
+    // A series whose family has a morning twin is split at booking time (#155): its
+    // in-window sessions go to the twin, so it is no longer a mixed series to report.
+    if (hasTwin(policy, g[0])) continue
     if (splitByMorningCrewWindow(policy, g).length > 1) out.push(g[0].name)
   }
   return out
+}
+
+/** Does this pattern row's event (its own id, else its level's co-ed open play) have a twin? */
+function hasTwin(policy: Policy, r: { event_id?: number; level?: string }): boolean {
+  if (r.event_id) return twinFor(policy, r.event_id) !== undefined
+  if (!r.level) return false
+  for (const t of morningTwins(policy).values()) if (t.level === r.level) return true
+  return false
+}
+
+// ── Morning twins (#155) ──────────────────────────────────────────────────────
+//
+// Ron, 2026-12-01, on open play events that mix the window with other sessions: "Split
+// them". Each mixed event gets a MORNING TWIN — its own Court Reserve event, Morning Crew
+// $0 — and every session whose START is inside constraint 8's window is booked on the twin;
+// every other session stays on the parent, which then carries Morning Crew $12.
+//
+// Two questions, two functions, and every caller uses them rather than its own copy:
+//
+//  - `routeEventId` (WRITES): which event a NEW session at this day/time is booked on.
+//  - `parentEventId` (READS): which family an EXISTING occurrence belongs to. Every count —
+//    occurrences per day, the min gap, level saturation, "is this standing session already
+//    there?" — is kept on the parent, so a morning session already booked on the parent (the
+//    ones members registered on before the split, which stay where they are) still counts,
+//    and the twin cannot become a second copy of a session that is already on the calendar.
+//
+// A twin is declared in `policy.json`: `approved_events[<parent>].morning_event_id` for an
+// approved open-play level, and `morning_crew_twins.events[<parent>].morning_event_id` for a
+// parent the standing pattern books that is NOT an approved level (Open Play Unleashed —
+// adding it to approved_events would widen the !book vocabulary, the waitlist scan and the
+// imbalance level map, which is a whitelist change of its own). No twin declared → every
+// function here is the identity, which is exactly the behaviour before the split.
+
+export interface MorningTwin {
+  parent_id: number
+  morning_event_id: number
+  /** The twin's Court Reserve name: `<parent name> — Morning`. */
+  name: string
+  /** The parent's level, when the parent is an approved open-play level. */
+  level?: string
+}
+
+interface TwinCfg {
+  name?: string
+  level?: string
+  morning_event_id?: number | null
+}
+
+/** Every declared twin, keyed by parent id. Empty when none are declared. */
+export function morningTwins(policy: Policy): Map<number, MorningTwin> {
+  const out = new Map<number, MorningTwin>()
+  const add = (parent: string, cfg: TwinCfg | undefined): void => {
+    const twin = Number(cfg?.morning_event_id)
+    const pid = Number(parent)
+    if (!cfg || !Number.isFinite(twin) || twin <= 0 || !Number.isFinite(pid) || pid <= 0) return
+    out.set(pid, {
+      parent_id: pid,
+      morning_event_id: twin,
+      name: `${cfg.name ?? `Event ${pid}`} — Morning`,
+      ...(cfg.level ? { level: cfg.level } : {}),
+    })
+  }
+  const approved = (policy.approved_events ?? {}) as Record<string, TwinCfg>
+  for (const [id, cfg] of Object.entries(approved)) add(id, cfg)
+  const extra = ((policy.morning_crew_twins ?? {}) as { events?: Record<string, TwinCfg> }).events ?? {}
+  for (const [id, cfg] of Object.entries(extra)) if (!out.has(Number(id))) add(id, cfg)
+  return out
+}
+
+/** The family an event id belongs to: a twin's parent, otherwise the id itself. */
+export function parentEventId(policy: Policy, eventId: number): number {
+  for (const t of morningTwins(policy).values()) if (t.morning_event_id === eventId) return t.parent_id
+  return eventId
+}
+
+/** The twin for an event's family, if one is declared. */
+export function twinFor(policy: Policy, eventId: number): MorningTwin | undefined {
+  return morningTwins(policy).get(parentEventId(policy, eventId))
+}
+
+/**
+ * THE routing rule. A new session of `eventId`'s family starting at `startTime` ("HH:MM")
+ * on `day` is booked on the family's morning twin when the start is inside constraint 8's
+ * window and a twin is declared; otherwise on the parent. Start time decides: 11:00–13:00
+ * is a morning session.
+ */
+export function routeEventId(policy: Policy, eventId: number, day: string, startTime: string): number {
+  const twin = twinFor(policy, eventId)
+  if (!twin) return eventId
+  return inMorningCrewWindow(policy, day, startTime) ? twin.morning_event_id : twin.parent_id
+}
+
+/** `routeEventId` plus the name to book/show it under. `name` is the caller's name for the parent. */
+export function routeEvent(
+  policy: Policy,
+  eventId: number,
+  name: string,
+  day: string,
+  startTime: string,
+): { event_id: number; event_name: string } {
+  const routed = routeEventId(policy, eventId, day, startTime)
+  if (routed === eventId) return { event_id: eventId, event_name: name }
+  const twin = twinFor(policy, eventId)!
+  if (routed === twin.morning_event_id) return { event_id: routed, event_name: twin.name }
+  return { event_id: routed, event_name: name.replace(/ — Morning$/, '') }
 }

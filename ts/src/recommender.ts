@@ -8,7 +8,7 @@
 import { NaiveDateTime, overlaps, pyRound } from './datetime'
 import { occupiedSlots, type OccupiedSlot } from './availability'
 import { isOnWeek, onWeekStatus, type Policy } from './policy'
-import { startsAtForbiddenNoon } from './windowRules'
+import { parentEventId, routeEvent, startsAtForbiddenNoon } from './windowRules'
 import { capForCourts, loadParticipantLimits } from './capacity'
 import { loadPopularity, popularityScore, type PopularityScores } from './history'
 // Type-only import — no runtime cycle (ranker.ts imports values from here).
@@ -286,16 +286,21 @@ function buildContext(
   // `existing` carries one row per COURT, so a two-court occurrence appears
   // twice — counted raw it would spend the whole 2/day allowance on its own.
   // Collapse to one entry per (event, start, end): an occurrence, not a court.
+  //
+  // A Morning Crew twin counts as its PARENT (#155): every count here is per family, so a
+  // morning session already on the parent and one on the twin are the same session's
+  // history, and a level cannot get two at one hour or four in a day across the pair.
   const seenOccurrences = new Set<string>()
   for (const e of existing) {
     if (e.event_id === undefined) continue
-    const key = `${e.event_id}|${e.start.ms}|${e.end.ms}`
+    const fam = parentEventId(policy, e.event_id)
+    const key = `${fam}|${e.start.ms}|${e.end.ms}`
     if (seenOccurrences.has(key)) continue
     seenOccurrences.add(key)
-    eventCounts.set(e.event_id, (eventCounts.get(e.event_id) ?? 0) + 1)
-    const sess = eventSessions.get(e.event_id)
+    eventCounts.set(fam, (eventCounts.get(fam) ?? 0) + 1)
+    const sess = eventSessions.get(fam)
     if (sess) sess.push([e.start, e.end])
-    else eventSessions.set(e.event_id, [[e.start, e.end]])
+    else eventSessions.set(fam, [[e.start, e.end]])
   }
 
   // ── Existing level saturation ───────────────────────────────────────────────
@@ -307,7 +312,7 @@ function buildContext(
     if (!item.StartDateTime) continue
     const itemDt = NaiveDateTime.fromISO(item.StartDateTime)
     if (itemDt.formatYmd() !== dateStr) continue
-    const eid = item.EventId
+    const eid = item.EventId === undefined ? undefined : parentEventId(policy, item.EventId)
     if (eid !== undefined && approvedIds.has(eid)) {
       levelCounts[APPROVED_EVENTS.get(eid)!.level] += 1
     }
@@ -462,9 +467,12 @@ function buildContext(
   ): void => {
     const meta = override ?? APPROVED_EVENTS.get(eid)
     if (!meta) return
+    // Every count below stays on the family (`eid`); only the event the session is BOOKED
+    // on is routed — onto the morning twin when it starts inside Morning Crew's window (#155).
+    const routed = routeEvent(policy, eid, meta.name, dayName, ss.formatHm())
     recommendations.push({
-      event_id: eid,
-      event_name: meta.name,
+      event_id: routed.event_id,
+      event_name: routed.event_name,
       level: meta.level,
       court_num: cn,
       court_id: COURTS[cn].id,
@@ -496,7 +504,8 @@ function buildContext(
     const feLevel = fe.level ?? ''
     // A fixed event with its own CR EventId books that distinct event ("Level
     // Play"); otherwise it maps to the level's generic Open Play event.
-    const distinctId = fe.event_id
+    // A row pinned to a morning twin is counted as its parent; `add` routes it back (#155).
+    const distinctId = fe.event_id == null ? fe.event_id : parentEventId(policy, fe.event_id)
     const eid = distinctId ?? LEVEL_TO_EVENT_ID[feLevel]
     if (eid === undefined) continue
 
@@ -751,13 +760,15 @@ export async function recommendLlm(
       client: opts.client,
     })
     for (const rec of llmRecs) {
-      // Re-validate before committing — guard against hallucinations.
+      // Re-validate before committing — guard against hallucinations. Counted on the family;
+      // `add` routes it onto the morning twin when it starts in the window (#155).
+      const fam = parentEventId(policy, rec.event_id)
       if (
         ctx.recFree(rec.court_num, rec.start, rec.end) &&
-        (ctx.eventCounts.get(rec.event_id) ?? 0) < ctx.maxOccFor(rec.event_id) &&
-        ctx.eventGapOk(rec.event_id, rec.start, rec.end)
+        (ctx.eventCounts.get(fam) ?? 0) < ctx.maxOccFor(fam) &&
+        ctx.eventGapOk(fam, rec.start, rec.end)
       ) {
-        ctx.add(rec.event_id, rec.court_num, rec.start, rec.end)
+        ctx.add(fam, rec.court_num, rec.start, rec.end)
       }
     }
     return finalize(ctx, 'llm')
