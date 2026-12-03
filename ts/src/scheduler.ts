@@ -26,6 +26,7 @@ import type { DiscordRest } from './discord/rest'
 import { resolvePolicyProvenance, type PolicyProvenance } from './policyProvenance'
 import { withRetry } from './retry'
 import { mixedMorningCrewSeries, parentEventId } from './windowRules'
+import { resolveMorningCrewWindow, withMorningCrewWindow, type MembershipRulesResult } from './membershipRules'
 import { resolveFixedEvents as resolveFixedEventsDefault, type FixedEventsResult } from './fixedEvents'
 
 export interface SchedulerDeps {
@@ -41,6 +42,8 @@ export interface SchedulerDeps {
   resolveProvenance?: () => PolicyProvenance
   /** Overridable for tests — defaults to resolveFixedEvents(deps.cr, deps.policy). */
   resolveFixedEvents?: () => Promise<FixedEventsResult>
+  /** Overridable for tests — defaults to resolveMorningCrewWindow(deps.cr, deps.policy). */
+  resolveMorningCrewWindow?: () => Promise<MembershipRulesResult>
 }
 
 export interface SchedulerResult {
@@ -147,10 +150,24 @@ export async function runScheduler(
   // pattern: nothing is written, and seeing it is the point.
   const bookingRun = !!opts.autoBook && !opts.dryRun
   const patternUnverified = bookingRun && fixedResult.source !== 'live'
-  const patternEvents = patternUnverified ? [] : fixedResult.events
+  const windowResult = await (
+    deps.resolveMorningCrewWindow ??
+    (() => resolveMorningCrewWindow(deps.cr, deps.policy, { dir: deps.stateDir, log }))
+  )()
+  const windowPolicy = withMorningCrewWindow(deps.policy, windowResult.window)
+  // With no live read AND no cache the window is only policy.json's guess at what Court Reserve
+  // prices, so a booking run refuses the series that straddle it rather than book from the guess.
+  const windowGuessed = bookingRun && windowResult.source === 'seed'
+  const mixedNames = new Set(mixedMorningCrewSeries(windowPolicy, fixedResult.events))
+  const patternEvents = patternUnverified
+    ? []
+    : windowGuessed
+      ? fixedResult.events.filter((e) => !mixedNames.has(e.name))
+      : fixedResult.events
+  if (windowResult.alert) log(windowResult.alert)
 
   const policy: Policy = {
-    ...deps.policy,
+    ...windowPolicy,
     fixed_events: { ...deps.policy.fixed_events, events: patternEvents },
   }
 
@@ -162,7 +179,7 @@ export async function runScheduler(
     : undefined
   if (unverifiedAlert) log(unverifiedAlert)
 
-  const fixedAlert = [fixedResult.alert, unverifiedAlert].filter(Boolean).join(' · ') || undefined
+  const fixedAlert = [fixedResult.alert, windowResult.alert, unverifiedAlert].filter(Boolean).join(' · ') || undefined
   if (fixedAlert) {
     if (fixedResult.alert) log(fixedResult.alert)
     try {

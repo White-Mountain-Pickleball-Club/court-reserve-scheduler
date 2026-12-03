@@ -20,6 +20,14 @@ Play Unleashed is booked only by standing-pattern rows pinning 2337796, so it ge
 mini via courtreserve-api copy-create (`<parent> — Morning`, Morning Crew visible/open/$0, read back), put the
 ids in `policy.json`, release, dry run; then each parent's Morning Crew → $12 once its last in-window
 session has passed. The Python rollback path does not route.
+## 2026-12-02 — Morning Crew window read from the membership rules, cached ([#158](https://github.com/White-Mountain-Pickleball-Club/court-reserve-scheduler/issues/158))
+
+`ts/src/membershipRules.ts` reads the window from `courtreserve-api GET /membership-rules` (live → `state/membership-rules.json`
+cache → `policy.json` seed, alert on anything but live) and overlays it on the policy so `windowRules.ts` is unchanged. A booking
+run on the seed refuses series that straddle the window. `recommender.py` `morning_crew_rule` reads the same cache. CLAUDE.md,
+DEPLOYMENT.md `config_scope` and the tests updated. Not touched: routing a session to its morning twin (open PR #156 for #155 —
+it will need to take the window from the same overlay on merge).
+
 ---
 ## 2026-11-29 — mixed Contract Time judged as one contract ([#147](https://github.com/notronwest/CourtReserve-Scheduler/issues/147))
 

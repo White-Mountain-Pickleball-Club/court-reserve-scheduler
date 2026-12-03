@@ -7,7 +7,9 @@ Usage:
     recs, stats = recommend(schedule_items, "4/16/2026", policy)
 """
 
+import json
 import math
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -151,9 +153,28 @@ def starts_at_forbidden_noon(policy: dict, day: str, start_time: str) -> bool:
     return day in r["days"] and start_time[:5] == r["start_time"]
 
 
+def morning_crew_rule(policy: dict, state_dir=None):
+    """Hard constraint 8's rule, with the window read from the TypeScript side's cache.
+
+    The window comes from courtreserve-api GET /membership-rules, which the TS scheduler caches to
+    state/membership-rules.json (#158). policy.json's numbers are only the seed for when that file
+    is absent or unreadable (mirrors membershipRules.ts)."""
+    r = policy.get("hard_constraints", {}).get("8_morning_crew_window_not_mixed")
+    path = os.path.join(state_dir or os.environ.get("CR_STATE_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "state"), "membership-rules.json")
+    try:
+        with open(path) as f:
+            w = json.load(f)["window"]
+        if w["days"] and w["window_start"] and w["window_end"]:
+            return {**(r or {}), "enabled": True, "days": w["days"],
+                    "window_start": w["window_start"], "window_end": w["window_end"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return r
+
+
 def in_morning_crew_window(policy: dict, day: str, start_time: str) -> bool:
     """Hard constraint 8: a Mon-Thu session STARTING 08:00-11:59 is inside the free window."""
-    r = policy.get("hard_constraints", {}).get("8_morning_crew_window_not_mixed")
+    r = morning_crew_rule(policy)
     if not r or r.get("enabled") is False or day not in r["days"]:
         return False
     return r["window_start"] <= start_time[:5] <= r["window_end"]

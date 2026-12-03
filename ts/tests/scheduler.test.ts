@@ -85,6 +85,13 @@ describe('savePendingApproval', () => {
   })
 })
 
+// A healthy live /membership-rules read (the Morning Crew window, 08:00 up to 12:00 Mon-Thu).
+const LIVE_RULES = {
+  plans: {
+    '1': { plan_name: 'Morning Crew', price_rules: { open_play: { kind: 'time_window', days: [0, 1, 2, 3], start: '08:00', end: '12:00' } } },
+  },
+}
+
 describe('runScheduler', () => {
   let tmp: string
   beforeEach(() => (tmp = mkdtempSync(resolve(tmpdir(), 'sched-'))))
@@ -96,6 +103,7 @@ describe('runScheduler', () => {
   function deps(posted: unknown[]) {
     return {
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         // Mirrors a healthy live read — tests not exercising fixed-events resolution
         // itself shouldn't see a fallback alert mixed into their `posted` assertions.
@@ -131,6 +139,7 @@ describe('runScheduler', () => {
     const d = {
       ...deps(posted),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         fixedEvents: async () => policy.fixed_events?.events ?? [],
         book: async (r: unknown) => {
@@ -161,6 +170,7 @@ describe('runScheduler', () => {
       ...deps(posted),
       resolveProvenance: () => ({ policy_sha: 'abc1234def', head_sha: 'ffff000111', behind_origin_main: 3 }),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         fixedEvents: async () => policy.fixed_events?.events ?? [],
         book: async () => ({ success: true, occurrence_id: 111 }),
@@ -189,6 +199,7 @@ describe('runScheduler', () => {
     const d = {
       ...deps(posted),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         fixedEvents: async () => policy.fixed_events?.events ?? [],
         book: async () => {
@@ -217,6 +228,7 @@ describe('runScheduler', () => {
     const d = {
       ...deps(posted),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => {
           throw new Error('courtreserve-api GET /schedule -> 500: boom')
         },
@@ -242,7 +254,7 @@ describe('runScheduler', () => {
     }))
     const d = {
       ...deps(posted),
-      cr: { schedule: async () => fullDay, fixedEvents: async () => policy.fixed_events?.events ?? [] } as never,
+      cr: { membershipRules: async () => LIVE_RULES, schedule: async () => fullDay, fixedEvents: async () => policy.fixed_events?.events ?? [] } as never,
     }
     const res = await runScheduler(DATE, d, { llm: false, autoBook: true })
     expect(res.recommendations.length).toBe(0)
@@ -261,6 +273,7 @@ describe('runScheduler', () => {
       ...deps(posted),
       stateDir,
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         fixedEvents: async () => {
           throw new Error('courtreserve-api GET /fixed-events -> 500: down')
@@ -283,6 +296,7 @@ describe('runScheduler', () => {
       ...deps(posted),
       stateDir: resolve(tmp, 'no-cache-state'),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         fixedEvents: async () => {
           throw new Error('courtreserve-api GET /fixed-events -> 500: down')
@@ -320,6 +334,7 @@ describe('runScheduler', () => {
       ...deps(posted),
       log: (m: string) => log.push(m),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         fixedEvents: async () => [FEED_ONLY],
         book: async () => ({ success: true, occurrence_id: 111 }),
@@ -339,6 +354,42 @@ describe('runScheduler', () => {
     expect(logged.fixed_events.expired).toBe(0)
   })
 
+  it('membership rules unreadable with no cache: a series straddling the Morning Crew window is NOT booked, and it alerts (#158)', async () => {
+    const posted: { embeds?: { title?: string; description?: string }[] }[] = []
+    const day = 'Monday'
+    const inside = { ...FEED_ONLY, day_of_week: day, start_time: '09:00', end_time: '11:00' }
+    const outside = { ...FEED_ONLY, day_of_week: day, start_time: '13:00', end_time: '15:00' }
+    const d = {
+      ...deps(posted),
+      log: () => {},
+      // The fixture policy predates the window rule (absent = off); give it the seed the real one carries.
+      policy: {
+        ...policy,
+        hard_constraints: {
+          ...policy.hard_constraints,
+          '8_morning_crew_window_not_mixed': {
+            enabled: true,
+            days: ['Monday', 'Tuesday', 'Wednesday', 'Thursday'],
+            window_start: '08:00',
+            window_end: '11:59',
+          },
+        },
+      },
+      cr: {
+        membershipRules: async () => {
+          throw new Error('courtreserve-api GET /membership-rules -> 500: down')
+        },
+        schedule: async () => scheduleItems,
+        fixedEvents: async () => [inside, outside],
+        book: async () => ({ success: true, occurrence_id: 111 }),
+        setCourts: async () => ({ success: true }),
+      } as never,
+    }
+    const res = await runScheduler('7/13/2026', d, { llm: false, autoBook: true })
+    expect(res.recommendations.some((r) => r.event_id === FEED_ONLY.event_id)).toBe(false)
+    expect(posted.some((p) => p.embeds?.[0].description?.includes('membership rules read failed'))).toBe(true)
+  })
+
   it('does NOT book a feed row whose `until` has passed, and says so in the log', async () => {
     const posted: { embeds?: { title?: string }[] }[] = []
     const log: string[] = []
@@ -347,6 +398,7 @@ describe('runScheduler', () => {
       ...deps(posted),
       log: (m: string) => log.push(m),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => scheduleItems,
         fixedEvents: async () => [FEED_ONLY, retiredRow],
         book: async () => ({ success: true, occurrence_id: 111 }),
@@ -380,6 +432,7 @@ describe('runScheduler', () => {
       ...deps(posted),
       log: (m: string) => log.push(m),
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => busy,
         fixedEvents: async () => [{ ...FEED_ONLY, preferred_courts: [2] }],
         book: async () => ({ success: true, occurrence_id: 111 }),
@@ -410,6 +463,7 @@ describe('runScheduler — flaky fetch retry (#50, 10/14 hole)', () => {
     let fetches = 0
     const d = {
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => {
           fetches += 1
           if (fetches < 3) throw new Error('courtreserve-api GET /schedule -> 500: Page.goto: Timeout 30000ms exceeded')
@@ -438,6 +492,7 @@ describe('runScheduler — flaky fetch retry (#50, 10/14 hole)', () => {
     let fetches = 0
     const d = {
       cr: {
+        membershipRules: async () => LIVE_RULES,
         schedule: async () => {
           fetches += 1
           throw new Error('courtreserve-api GET /schedule -> 500: boom')

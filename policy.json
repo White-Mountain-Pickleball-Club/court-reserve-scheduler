@@ -409,7 +409,7 @@
       "days": ["Monday", "Tuesday", "Wednesday", "Thursday"],
       "window_start": "08:00",
       "window_end": "11:59",
-      "description": "Court Reserve holds one Morning Crew price per event ($0 for a session starting Mon-Thu 08:00-11:59, $12 outside), so a recurring Open Play series never mixes sessions inside and outside that window; they are proposed as separate events. Membership is decided by START time alone (an 11:00 session running to 13:00 is inside). Ron, 2026-11-16."
+      "description": "SEED ONLY (#158): the live window is the Morning Crew plan's rule from courtreserve-api GET /membership-rules, cached in state/membership-rules.json; these numbers are used only when there is no live read and no cache. Court Reserve holds one Morning Crew price per event ($0 for a session starting Mon-Thu 08:00-11:59, $12 outside), so a recurring Open Play series never mixes sessions inside and outside that window; they are proposed as separate events. Membership is decided by START time alone (an 11:00 session running to 13:00 is inside). Ron, 2026-11-16."
     }
   },
   "waitlist": {
