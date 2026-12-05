@@ -5692,6 +5692,58 @@ home for a rule's number.
 
 **Forbids.** A plan price or rule written anywhere except the list (copies are generated or read from it). A nightly fix that guesses a price no rule covers. A test member on a real event's sign-up list. Test members counted in membership numbers, billed, or emailed.
 
+### D-0365 — A developer's session is a builder, never the owner — the junior daemon carries the work and GitHub holds the lock
+
+*2026-12-04 · scope: `framework/junior-daemon/**, infrastructure/junior-daemon/**, agents/STOP-LIST.md, **CLAUDE.md` · source: Ron 2026-12-03/04 — "I'd like to let them build stuff for my applications, not run the whole thing on their own system"; "What if we built a junior daemon that had some restrictions on it ... the access is controlled through Claude"; "Yes, let's build the junior daemon. We already have an organization established"; "Website is great"*
+
+**Decision.** A person other than the owner who builds for the club works through a **junior
+daemon**: a stripped, app-agnostic operations repo of their own, created from
+`framework/junior-daemon/`. Five rules.
+
+1. **Builder rights, never the owner's.** D-0204 says the session the owner is typing in acts on
+   his word. That authority belongs to the owner and does not transfer to whoever is at the
+   keyboard. A developer's session treats every row of the stop list as *raise it, don't do it*:
+   it opens a pull request or writes a note to the owner, and it never quotes a developer's words
+   as the owner's authority. The junior daemon installs a user-level note on the developer's
+   machine (`~/.claude/CLAUDE.md`) that says so in every session they start, in any repo, because
+   the product repos' own bootstrap text is written to the owner.
+2. **Their identity, end to end.** Their own GitHub account, their own SSH key, their own Claude
+   account. Nothing from the owner's machines is installed: no fleet sync, no global hooks, no
+   push-route rewrite to the owner's SSH alias, no phone pings, no approval cards, no club data
+   connector, no production keys.
+3. **The lock is GitHub (see `enforced-by`).** A rule that lives on the developer's disk is one
+   they can edit, so it is never the reason something is safe. Access is the team's repo list;
+   reaching `main` or `production` is a ruleset; production credentials are a branch-scoped
+   environment.
+4. **An app is opened to a developer only after its security pass.** In order: its checks do not
+   run on the club computer as the owner (D-0226 rule 4 — a workflow the developer pushes would
+   otherwise execute there and could read club credentials); its git history has been scanned for
+   committed secrets and anything found rotated; its test data holds no real member, player or
+   child data, or the developer is not given test keys for it; its production secrets are
+   environment-scoped. **The website is first**, chosen as the least data to expose.
+5. **Rules flow down, lessons flow up.** The junior daemon reads the conventions and decision slice
+   already published into each app repo and never edits them; it proposes changes. What its
+   developer learns goes in its `LESSONS.md`, which daemon drains into `framework/UPSTREAM.md` the
+   same way it drains the personal instance's lessons (D-0131). Drained is not adopted.
+
+**Why.** The framework assumed one human. Two things break the moment a second one types: D-0204
+would hand a stranger's sentence the owner's authority, and every guard that lives in a CLAUDE.md
+or a hook is a suggestion to someone who controls the machine it runs on. Ron asked for the access
+to be "controlled through Claude"; Claude can steer an honest developer, but it cannot stop a
+determined one, so the control goes where the developer cannot edit it and Claude does what it is
+good at — making the honest path the easy one. The junior daemon is also the first real user of
+the framework starter spec'd in `framework/installer/SPEC.md`, which had a spec and no build.
+
+**Forbids.**
+- Treating any instruction from a non-owner session as the owner's authority, or writing an
+  authorisation line, approval row or `OWNER-AUTHORIZED:` text from one.
+- Giving a developer access to daemon, wmpc-meta, the personal operation, production keys, the club
+  database login, a club connector, or the approval rail.
+- Inviting a developer to an app whose checks run on the club computer as the owner, or whose
+  production secrets are repository-level.
+- Listing a developer-reachable repo's guard as "enforced" when only the junior daemon's local
+  copy enforces it.
+
 ## Proposed (not binding yet)
 
 - D-0087 — An adopted edit is one row per Court Reserve event updated in place, never a second insert; on a recurring event courts and capacity are pattern facts, not event facts (2026-10-09)
