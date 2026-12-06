@@ -2561,65 +2561,6 @@ is true on the day, so the record matches what runs:
   **Those 3,884 are gone**, so `fleet_runs` is thin for the mini between 10-31 and 11-04, and a
   dropped close can leave a row open forever. The watcher has to survive that (daemon#845).
 
-### D-0155 — The engineering function reports to the CTO — the no-departments rule bars a second watcher, not a report
-
-*2026-10-12 · scope: `agents/**, infrastructure/*-dispatch/**, infrastructure/fleet-watch/**, infrastructure/heartbeat/**, docs/ai-agents.md` · source: Ron, 2026-10-12, with a path and nothing else — `agents/CTO/agents/user-story` — then, asked how far it went, "All engineering agents move under the CTO." He first asked for D-0130 to be reworded before it merged; it merged first (#517), so the register's own rule applies instead: never edit a merged record's decision text, supersede it.*
-
-**Decision.** Three parts. The first two restate D-0130 unchanged — it is superseded only so
-its third part can be corrected, and nothing in it is retired.
-
-1. **The watcher lives off the fleet.** The job that notices the fleet has gone quiet does
-   not run on a machine it watches. It runs off-fleet — a scheduled Cloudflare Worker,
-   independent of every machine Ron owns — and reads liveness from a **published** signal (a
-   `fleet_heartbeats` row in the shared Supabase project), never from files on a host it would
-   have to reach. The on-mini `heartbeat-watchdog` stays and keeps doing the close-in work.
-   Specification: `infrastructure/fleet-watch/DESIGN.md`. The **CTO (Seth)** owns it and the
-   question behind it: *is the fleet actually running, and is what we believe about it true.*
-   He watches anything a human would notice, not only cron jobs; **only two things interrupt
-   Ron** — the fleet is dark, or work he asked for was cut off — by SMS, everything else
-   collecting into one daily digest; and **blindness is a finding**, raised after two
-   consecutive blind checks.
-
-2. **No second watcher under him.** The fleet does not grow a watcher per service, per repo or
-   per money path. A standing officer is earned by **where it runs** (a failure domain it must
-   not share), **what it may do without asking**, and **who reads it** — never by subject
-   matter. A "phone-line Seth" and a "money-path Seth" would run in the same place, with the
-   same powers, for the same reader: they earn nothing and cost plenty. What grows instead is
-   **data** — the thing watched is a row in `infrastructure/heartbeat/JOBS`, not a persona —
-   and a finding needing domain depth **spawns a specialist and lets it go**, which is a
-   contractor, not a department.
-
-3. **But the engineering function reports to the CTO.** The **Builder**, the **Reviewer**, the
-   **Testing agent**, the **Backlog Steward** and the **User Story agent** are Seth's, and
-   their contracts live at `agents/cto/agents/<name>/`. Read against the three tests in part 2
-   they **pass**: they run *inside* the fleet, which is the one place Seth deliberately is not;
-   they hold different powers (the Builder pushes branches, the Reviewer merges to `main` —
-   D-0052 — where Seth may restart a job and send a text); and they are read by different
-   people (a PR verdict, not a 2am text). Seth's remit widens with them: he owns whether the
-   fleet is running **and** the function that builds it. He still does not write features or
-   grade a diff, and daemon remains architect of record (D-0016) — **owning a function is not
-   doing its work.**
-
-**Why.** D-0130's third part said "No departments under him," settled the same night Seth was
-and from Ron's own question — *"Do we need to build departments under CIO? Or will he do that?"*
-On 2026-10-12 he instructed the opposite for engineering, and both readings are defensible
-because the clause conflated two things. What it was protecting is real and survives here
-intact: **one beat watching the fleet, one voice that may wake Ron**, because the one thing
-nobody can do for a watcher is notice *it* stopped. What it accidentally also barred was an org
-chart. The five agents affected were already running, already had their own beats in `JOBS`,
-and already reported through the board and the standup; what changed is who owns the function,
-not how many alarms exist. Superseding rather than rewording is itself the lesson — the reword
-was requested while D-0130 was unmerged and would have been correct then; it merged first, and
-a merged record's decision text is not edited.
-
-**Forbids.** A second standing watcher split by subject rather than by failure domain, blast
-radius or audience. Giving any of Seth's reports a tier-1 path to Ron's phone — the SMS tier is
-his alone. Filing an engineering agent's contract outside `agents/cto/agents/`, or moving an
-agent's directory without the references read at runtime in the same commit. Enumerating agents
-with a single-level glob (`agents/*/ROLE.md`), which silently drops a nested contract — list
-both depths. And reading this record as technical authority Seth does not have: he does not
-write features, grade diffs, or rule on architecture.
-
 ### D-0156 — A trigger may only count work that goes to zero when it is done, and an architecture title is a label failure not a trigger
 
 *2026-10-13 · scope: `infrastructure/cos-triage-schedule/**, infrastructure/daemon-dispatch/**, infrastructure/git-guards/**, decisions/**` · source: daemon queue drain 2026-10-13 08:00 (`cos_requests` `1192838e`) — the first firing of D-0148's corrected clock, which enqueued a deep run against a ruling queue of depth 0 on a count of 12, all twelve from the half of the counter D-0148 left standing*
@@ -5754,6 +5695,7 @@ the framework starter spec'd in `framework/installer/SPEC.md`, which had a spec 
 - D-0115 — Contract time is a public form on the website, one approval card, and a priced restricted event; no new money write path is built (2026-10-06) → superseded by D-0338
 - D-0130 — The fleet watchdog lives off the fleet, and a quiet agent is an alarm (2026-10-11) → superseded by D-0155
 - D-0132 — A worktree is retired by the mechanism that made it, and "merged" is proven by content (2026-10-12) → superseded by D-0268
+- D-0155 — The engineering function reports to the CTO — the no-departments rule bars a second watcher, not a report (2026-10-12) → superseded by D-0368
 - D-0161 — A pause covers one phase, and the phase it covers is named in code (2026-10-13) → superseded by D-0181
 - D-0177 — Every reply is a short summary; a question or an action for Ron is unmistakable (2026-10-14) → superseded by D-0189
 - D-0233 — A recurring event Ron deletes stays deleted — the fleet never recreates it, and the pattern behind it is retired, not re-alarmed (2026-10-26) → superseded by D-0248
