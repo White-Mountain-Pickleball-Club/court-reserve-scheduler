@@ -5685,6 +5685,30 @@ the framework starter spec'd in `framework/installer/SPEC.md`, which had a spec 
 - Listing a developer-reachable repo's guard as "enforced" when only the junior daemon's local
   copy enforces it.
 
+### D-0369 — Never make a person scroll a list to find the thing the page already knows about
+
+*2026-12-06 · scope: `infrastructure/design-gate/**, docs/design-system.md, .design/**, web/src/**, src/**` · source: daemon STATUS 2026-12-06; Ron, on the billing batch page whose red "Drain halted — 1 item needs you" banner named the parked fee but put its Try again / Skip buttons 150 rows down in the list: "Give me the controls to skip or try again -- up here at the top instead of having to find it in the list -- also add this into the design decisions -- scrolling to find something in a list should never be built"*
+
+**Decision.** When a page knows which item needs a person — a failed or parked row, a flagged
+hold, a warning naming a member, a search hit, the one row a banner is about — that item's
+controls render **where the page announces it**, at the top, as real buttons (the same
+component, verb and confirm step the row uses). A link that jumps or scrolls to the row is not
+a substitute. When the page does **not** know which item the person wants, it gives them a way
+to find it from the top — search, filter, sort — never a long list to scroll through by eye.
+Browsing a list is fine; *hunting* in one is the thing that is never built.
+
+**Why.** The billing batch page halted 46 approved charges behind one parked $24 fee. Its banner
+said exactly which fee and said "Try again" or "Skip this item" would release the batch — and
+the only place those buttons existed was that fee's row, somewhere in a 157-row list. The page
+had done the finding and then handed the finding back to Ron. Design-gate item 19 had allowed
+it ("scrolling to it is allowed"), because 19 was written for lists where every row is equal;
+it never covered the row the page itself has picked out.
+
+**Forbids.** A banner, alert, card or summary line that names a specific item and offers its
+action only on that item's row further down the page. "Scroll to" / anchor links standing in
+for the control. A list long enough to need scrolling with no search or filter at the top when
+a person is expected to look for one entry in it.
+
 ## Proposed (not binding yet)
 
 - D-0087 — An adopted edit is one row per Court Reserve event updated in place, never a second insert; on a recurring event courts and capacity are pattern facts, not event facts (2026-10-09)
