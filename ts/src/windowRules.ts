@@ -123,26 +123,38 @@ export interface MorningTwin {
   name: string
   /** The parent's level, when the parent is an approved open-play level. */
   level?: string
+  /**
+   * Where sessions OUTSIDE the window go, when that is not the parent. For a family that is
+   * mostly mornings (Open Play Unleashed: Mon–Thu mornings with members on them, plus Friday
+   * 4–7), the parent stays the free one and the few outside sessions go to a $12 event. Then
+   * `morning_event_id` is the parent itself. Absent → outside sessions stay on the parent.
+   */
+  outside_event_id?: number
 }
 
 interface TwinCfg {
   name?: string
   level?: string
   morning_event_id?: number | null
+  outside_event_id?: number | null
 }
 
 /** Every declared twin, keyed by parent id. Empty when none are declared. */
 export function morningTwins(policy: Policy): Map<number, MorningTwin> {
   const out = new Map<number, MorningTwin>()
   const add = (parent: string, cfg: TwinCfg | undefined): void => {
-    const twin = Number(cfg?.morning_event_id)
     const pid = Number(parent)
+    const outside = Number(cfg?.outside_event_id)
+    const hasOutside = Number.isFinite(outside) && outside > 0 && outside !== pid
+    // An outside event alone means the parent IS the morning side.
+    const twin = cfg?.morning_event_id == null && hasOutside ? pid : Number(cfg?.morning_event_id)
     if (!cfg || !Number.isFinite(twin) || twin <= 0 || !Number.isFinite(pid) || pid <= 0) return
     out.set(pid, {
       parent_id: pid,
       morning_event_id: twin,
-      name: `${cfg.name ?? `Event ${pid}`} — Morning`,
+      name: twin === pid ? (cfg.name ?? `Event ${pid}`) : `${cfg.name ?? `Event ${pid}`} — Morning`,
       ...(cfg.level ? { level: cfg.level } : {}),
+      ...(hasOutside ? { outside_event_id: outside } : {}),
     })
   }
   const approved = (policy.approved_events ?? {}) as Record<string, TwinCfg>
@@ -154,7 +166,9 @@ export function morningTwins(policy: Policy): Map<number, MorningTwin> {
 
 /** The family an event id belongs to: a twin's parent, otherwise the id itself. */
 export function parentEventId(policy: Policy, eventId: number): number {
-  for (const t of morningTwins(policy).values()) if (t.morning_event_id === eventId) return t.parent_id
+  for (const t of morningTwins(policy).values()) {
+    if (t.morning_event_id === eventId || t.outside_event_id === eventId) return t.parent_id
+  }
   return eventId
 }
 
@@ -172,7 +186,9 @@ export function twinFor(policy: Policy, eventId: number): MorningTwin | undefine
 export function routeEventId(policy: Policy, eventId: number, day: string, startTime: string): number {
   const twin = twinFor(policy, eventId)
   if (!twin) return eventId
-  return inMorningCrewWindow(policy, day, startTime) ? twin.morning_event_id : twin.parent_id
+  return inMorningCrewWindow(policy, day, startTime)
+    ? twin.morning_event_id
+    : (twin.outside_event_id ?? twin.parent_id)
 }
 
 /** `routeEventId` plus the name to book/show it under. `name` is the caller's name for the parent. */
@@ -187,5 +203,6 @@ export function routeEvent(
   if (routed === eventId) return { event_id: eventId, event_name: name }
   const twin = twinFor(policy, eventId)!
   if (routed === twin.morning_event_id) return { event_id: routed, event_name: twin.name }
+  if (routed === twin.outside_event_id) return { event_id: routed, event_name: name.replace(/ — Morning$/, '') }
   return { event_id: routed, event_name: name.replace(/ — Morning$/, '') }
 }
