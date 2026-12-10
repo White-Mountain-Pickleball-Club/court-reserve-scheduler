@@ -39,11 +39,12 @@ function withTwins(events: FixedEvent[] = [], base: Policy = loadPolicy()): Poli
     fixed_events: { events },
   }
 }
-const noTwins = (events: FixedEvent[] = []): Policy => ({
-  ...loadPolicy(),
-  morning_crew_twins: undefined,
-  fixed_events: { events },
-})
+const noTwins = (events: FixedEvent[] = []): Policy => {
+  const base = loadPolicy()
+  const approved = JSON.parse(JSON.stringify(base.approved_events)) as Record<string, Record<string, unknown>>
+  for (const cfg of Object.values(approved)) delete cfg.morning_event_id
+  return { ...base, approved_events: approved, morning_crew_twins: undefined, fixed_events: { events } }
+}
 
 const intRow = (day: string, start: string, end: string): FixedEvent => ({
   name: 'Co-ed Intermediate Open Play',
@@ -93,9 +94,9 @@ describe('the one routing rule', () => {
     })
   })
 
-  it('a level with no twin is untouched, and the live policy declares none yet', () => {
+  it('a level with no twin is untouched; the live policy splits the five mixed families (2026-12-09)', () => {
     expect(routeEventId(p, 1633147, 'Monday', '09:00')).toBe(1633147)
-    expect(morningTwins(loadPolicy()).size).toBe(0)
+    expect([...morningTwins(loadPolicy()).keys()].sort()).toEqual([1672774, 1717131, 1717147, 1931656, 2337796])
   })
 
   it('a non-approved parent (Open Play Unleashed) routes through the same rule', () => {
@@ -300,5 +301,36 @@ describe('mixed-series report', () => {
   it('reports a mixed series with no twin, and not once it has one', () => {
     expect(mixedMorningCrewSeries(noTwins(), rows)).toEqual(['Open Play Unleashed'])
     expect(mixedMorningCrewSeries(withTwins(), rows)).toEqual([])
+  })
+})
+
+describe('a mostly-morning family sends its OUTSIDE sessions to a $12 event (2026-12-09)', () => {
+  // Ron, 2026-12-09: Morning Crew is charged $0 on Open Play Unleashed's Friday 4–7. The
+  // parent's mornings have members on them, so the parent stays free and Fridays move out.
+  const FRIDAY_UNLEASHED = 9_000_003
+  const policy: Policy = {
+    ...loadPolicy(),
+    morning_crew_twins: { events: { [UNLEASHED]: { name: 'Open Play Unleashed', outside_event_id: FRIDAY_UNLEASHED } } },
+    fixed_events: { events: [] },
+  }
+
+  it('a Friday 16:00 session books on the outside event', () => {
+    expect(routeEventId(policy, UNLEASHED, 'Friday', '16:00')).toBe(FRIDAY_UNLEASHED)
+    expect(routeEvent(policy, UNLEASHED, 'Open Play Unleashed', 'Friday', '16:00'))
+      .toEqual({ event_id: FRIDAY_UNLEASHED, event_name: 'Open Play Unleashed' })
+  })
+
+  it('a Monday 08:00 session stays on the parent, under its own name', () => {
+    expect(routeEventId(policy, UNLEASHED, 'Monday', '08:00')).toBe(UNLEASHED)
+    expect(routeEvent(policy, UNLEASHED, 'Open Play Unleashed', 'Monday', '08:00'))
+      .toEqual({ event_id: UNLEASHED, event_name: 'Open Play Unleashed' })
+  })
+
+  it('an occurrence on the outside event counts toward the parent family', () => {
+    expect(parentEventId(policy, FRIDAY_UNLEASHED)).toBe(UNLEASHED)
+  })
+
+  it('a family with no outside event and no twin is unchanged', () => {
+    expect(routeEventId(noTwins(), UNLEASHED, 'Friday', '16:00')).toBe(UNLEASHED)
   })
 })
