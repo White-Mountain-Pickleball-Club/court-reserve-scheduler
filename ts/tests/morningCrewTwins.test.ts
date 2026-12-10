@@ -39,11 +39,12 @@ function withTwins(events: FixedEvent[] = [], base: Policy = loadPolicy()): Poli
     fixed_events: { events },
   }
 }
-const noTwins = (events: FixedEvent[] = []): Policy => ({
-  ...loadPolicy(),
-  morning_crew_twins: undefined,
-  fixed_events: { events },
-})
+const noTwins = (events: FixedEvent[] = []): Policy => {
+  const base = loadPolicy()
+  const approved = JSON.parse(JSON.stringify(base.approved_events)) as Record<string, Record<string, unknown>>
+  for (const cfg of Object.values(approved)) delete cfg.morning_event_id
+  return { ...base, approved_events: approved, morning_crew_twins: undefined, fixed_events: { events } }
+}
 
 const intRow = (day: string, start: string, end: string): FixedEvent => ({
   name: 'Co-ed Intermediate Open Play',
@@ -93,9 +94,9 @@ describe('the one routing rule', () => {
     })
   })
 
-  it('a level with no twin is untouched, and the live policy declares none yet', () => {
+  it('a level with no twin is untouched; the live policy splits the five mixed families (2026-12-09)', () => {
     expect(routeEventId(p, 1633147, 'Monday', '09:00')).toBe(1633147)
-    expect(morningTwins(loadPolicy()).size).toBe(0)
+    expect([...morningTwins(loadPolicy()).keys()].sort()).toEqual([1672774, 1717131, 1717147, 1931656, 2337796])
   })
 
   it('a non-approved parent (Open Play Unleashed) routes through the same rule', () => {

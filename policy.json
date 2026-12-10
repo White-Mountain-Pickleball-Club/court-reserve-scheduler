@@ -64,22 +64,26 @@
     "1717147": {
       "name": "Co-Ed Beginner Open Play",
       "level": "Beginner",
-      "default_duration_hours": 2
+      "default_duration_hours": 2,
+      "morning_event_id": 2441167
     },
     "1717131": {
       "name": "Co-Ed Advanced Beginner Open Play",
       "level": "Advanced Beginner",
-      "default_duration_hours": 2
+      "default_duration_hours": 2,
+      "morning_event_id": 2441156
     },
     "1931656": {
       "name": "Co-ed Intermediate Open Play",
       "level": "Intermediate",
-      "default_duration_hours": 2
+      "default_duration_hours": 2,
+      "morning_event_id": 2441172
     },
     "1672774": {
       "name": "Co-ed Advanced Intermediate Open Play",
       "level": "Advanced Intermediate",
-      "default_duration_hours": 2
+      "default_duration_hours": 2,
+      "morning_event_id": 2441177
     },
     "1633147": {
       "name": "Co-ed Advanced Open Play",
@@ -114,7 +118,8 @@
     "events": {
       "2337796": {
         "name": "Open Play Unleashed",
-        "morning_event_id": null
+        "morning_event_id": null,
+        "outside_event_id": 2432861
       }
     }
   },
