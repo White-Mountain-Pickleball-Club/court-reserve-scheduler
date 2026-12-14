@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.whitemountain.boot-catchup</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/notronwest/data/web/wmpc/projects/court-reserve-scheduler/ts/ops/run-boot-catchup.sh</string>
+    </array>
+
+    <!-- At load (boot / login) and every 15 minutes: launchd does not fire a StartCalendarInterval
+         for a time the machine was off, so the 8:00 / 8:30 / 8:45 jobs can be missed outright
+         (2026-12-14). The wrapper is a no-op unless a morning job has not started today. -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>900</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Users/notronwest/Library/Logs/court_reserve/launchd_boot_catchup.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/notronwest/Library/Logs/court_reserve/launchd_boot_catchup_err.log</string>
+</dict>
+</plist>

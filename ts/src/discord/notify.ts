@@ -477,6 +477,7 @@ export interface PatternGapLine {
   max_people?: number
   error?: string
   before_ledger?: boolean
+  held_by?: string[]
 }
 
 const GAP_WHY: Record<string, string> = {
@@ -541,7 +542,8 @@ export function buildPatternGapsEmbed(
   if (open.length) {
     lines.push(`**${open.length} standing session${open.length === 1 ? '' : 's'} still missing:**`)
     for (const g of open.slice(0, 20)) {
-      const why = g.error ? g.error.slice(0, 120) : (GAP_WHY[g.status] ?? g.status)
+      const base = g.error ? g.error.slice(0, 120) : (GAP_WHY[g.status] ?? g.status)
+      const why = g.held_by?.length ? `${base} — its courts are held by ${g.held_by.join('; ')}` : base
       lines.push(`• **${g.day_of_week.slice(0, 3)} ${g.date} ${g.start_time}** ${g.name} — ${why}`)
     }
     if (open.length > 20) lines.push(`• …and ${open.length - 20} more`)

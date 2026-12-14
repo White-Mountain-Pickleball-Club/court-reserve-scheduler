@@ -26,6 +26,7 @@ path (`ts/ops/rollback.sh`), kept working but not what runs.
 | `com.whitemountain.pattern-gaps` | Daily 8:45 AM | Asks per SESSION whether every standing pattern has its occurrence in the next 14 days; books what it can from a **live** read, alarms on the rest |
 | `com.whitemountain.listener` | Always-on | Polls Discord every 3s — handles `!book`/`!move`/`!schedule`/`!help` and waitlist expansions |
 | `com.whitemountain.contract-time` | Hourly | **Contract Time 48h/24h court checks** (see below): emails the owner when a court is not full 48h out, gives back empty courts 24h out. **Dry until Ron presses the words card** |
+| `com.whitemountain.boot-catchup` | At load + every 15 min | Runs the 8:00 / 8:30 / 8:45 job a restart made launchd skip (#163); no-op otherwise |
 | `com.whitemountain.fetch-history` | Mondays 7:00 AM | Fetches 3 months of attendance history |
 | `com.whitemountain.check-waitlists` | 9/11/13/15/17 daily | **Heals session sizes** (every play session's cap matches its court count — see below), alerts on waitlists that can be expanded to another court, **and removes duplicate sessions** (see below) |
 | `com.whitemountain.checkin` | Mondays 6:00 AM | Checks in players on past events so history stays accurate |
@@ -247,6 +248,13 @@ the run. `state/contract-time-held.json` now only covers an event the record doe
 the one-court growth at 24h (needs a growth notice the service does not have).
 Ledger: `state/contract-time-ledger.json`. **Dry unless `--live` AND `state/contract-time-approved.json`
 exists** (the record of Ron's press on the words card). `cli.ts contract-time` is the dry run.
+
+## Contract Time is first and never "made way" (#163)
+
+A Contract Time pattern (name contains "Contract Time") is booked before every other pattern of the
+day (`recommender.ts` Pass 0), so open play never takes its courts. In pattern-gaps a missing contract
+is never `made_way`: with free courts `--fix` books it; without, it stays `no_court`, alarms, exits
+non-zero and names the sessions holding its courts (`held_by`).
 
 ## Morning Crew twins — splitting open play at the free window (#155)
 

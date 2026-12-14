@@ -53,6 +53,7 @@ step "1. Stopping launchd services"
 SERVICES=(
     "com.whitemountain.scheduler"
     "com.whitemountain.catch-up"
+    "com.whitemountain.boot-catchup"
     "com.whitemountain.fetch-history"
     "com.whitemountain.listener"
     "com.whitemountain.check-waitlists"

@@ -5,6 +5,16 @@
 > and the GitHub issues/PRs linked below.
 
 ---
+## 2026-12-14 — Contract Time first, never "made way"; morning jobs re-run after a restart ([#163](https://github.com/notronwest/CourtReserve-Scheduler/issues/163))
+
+Builder. Pass 0 of the recommender books Contract Time patterns before any other pattern of the day;
+pattern-gaps never files a contract as `made_way` (it stays `no_court`, alarms, exits non-zero, names
+`held_by`). New `com.whitemountain.boot-catchup` agent (RunAtLoad + every 15 min, `ts/ops/run-boot-catchup.sh`)
+runs the 8:00/8:30/8:45 job that has no `state/daily-runs/<job>-<date>` marker once its time has passed; each
+wrapper writes its marker at start. Tests: `contractTimePriority.test.ts`, `bootCatchup.test.ts`. Three
+`catchUp.test.ts` tests time out on `main` too (not touched). **Live step:** `./setup.sh` on the mini installs the new agent.
+
+---
 ## 2026-12-01 — open play split at Morning Crew's free window: morning twins ([#155](https://github.com/White-Mountain-Pickleball-Club/court-reserve-scheduler/issues/155))
 
 Built in an interactive session at Ron's ask (card taken off Mr. Robot's lane). `ts/src/windowRules.ts`

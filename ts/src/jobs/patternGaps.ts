@@ -72,7 +72,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { resolve } from 'node:path'
 import { fixedEventsStateDir, resolveFixedEvents } from '../fixedEvents'
 import { COURTS } from '../recommender'
-import { freeCourts, isCancelled, occupiedSlots, parseCourtNums, type OccupiedSlot } from '../availability'
+import { conflictsFor, describeConflict, freeCourts, isCancelled, isContractTime, occupiedSlots, parseCourtNums, type OccupiedSlot } from '../availability'
 import { isOnWeek, type FixedEvent, type Policy } from '../policy'
 import { parentEventId, routeEventId } from '../windowRules'
 import { capForCourts, loadParticipantLimits, type ParticipantLimits } from '../capacity'
@@ -149,6 +149,8 @@ export interface PatternGap {
   /** The cap written, when fewer courts than the pattern wanted forced one. */
   max_people?: number
   error?: string
+  /** A Contract Time session left without courts: what holds them (#163). */
+  held_by?: string[]
   /** `removed` only: true when no ledger row exists and the date predates the ledger. */
   before_ledger?: boolean
 }
@@ -640,6 +642,14 @@ export async function runPatternGaps(
     )!
     const free = freeCourts(occupiedOn(date), courtOrder, start, end)
 
+    // A contract is a commitment to a paying group: it is never "made way" for something else,
+    // and when it cannot get its courts the alarm names whoever holds them (#163).
+    const isContract = isContractTime(gap.name)
+    if (isContract && gap.has_courts < gap.wants_courts && free.length < gap.wants_courts - gap.has_courts) {
+      const holders = conflictsFor(occupiedOn(date), courtOrder, start, end).map(describeConflict)
+      gap.held_by = [...new Set(holders)]
+    }
+
     // Decided by the scan: reported, never booked or widened (#118).
     if (
       gap.status === 'removed' ||
@@ -650,7 +660,7 @@ export async function runPatternGaps(
       continue
     }
     // Never booked and every court at that hour is held by another event: Ron made way for it.
-    if (gap.has_courts === 0 && gap.status === 'no_court' && gap.event_id && free.length === 0) {
+    if (!isContract && gap.has_courts === 0 && gap.status === 'no_court' && gap.event_id && free.length === 0) {
       gap.status = 'made_way'
       continue
     }
