@@ -19,7 +19,7 @@ function fakeRecorder(body: string): void {
 function runWrapper(script: string, env: Record<string, string>) {
   const t0 = Date.now()
   const r = spawnSync('bash', [resolve(OPS, script)], {
-    env: { ...process.env, WMPC_DAEMON_DIR: daemon, ...env },
+    env: { ...process.env, WMPC_DAEMON_DIR: daemon, CR_STATE_DIR: resolve(tmp, 'state'), ...env },
     encoding: 'utf8',
   })
   return { ...r, ms: Date.now() - t0 }

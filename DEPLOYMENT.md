@@ -46,6 +46,16 @@ targets:
     config_scope: same ts/.env; reads logs/booking_log_*.json written by the 8:00 run
     verify: ~/Library/Logs/court_reserve/launchd_catch_up.log — every date lists OK / MISSED / EMPTY / THIN / UNKNOWN with hours vs target
     rollback: launchctl unload the plist
+  - name: boot-catchup
+    kind: mac-mini-launchd
+    trigger: launchd com.whitemountain.boot-catchup — at load (boot/login) and every 15 minutes (installed/reloaded by ./setup.sh)
+    source: ts/ops/run-boot-catchup.sh
+    env: PROD
+    url: n/a — launchd does not fire a calendar time the machine was off, so after a restart the 8:00 booker, 8:30 catch-up and 8:45 pattern-gaps can be lost (2026-12-14). Past 8:10 / 8:40 / 8:55 it runs whichever of the three has not STARTED today (marker state/daily-runs/<job>-<date>, written by each wrapper at start), in order, once; otherwise a no-op. Each wrapper reports to the fleet recorder as usual (#163)
+    host: same machine
+    config_scope: none of its own — runs the three existing wrappers; state/daily-runs/ holds the markers
+    verify: ~/Library/Logs/court_reserve/launchd_boot_catchup.log — "boot-catchup: <job> has not run today" lines only on a day something was missed
+    rollback: launchctl unload the plist
   - name: pattern-gaps
     kind: mac-mini-launchd
     trigger: launchd com.whitemountain.pattern-gaps — daily at 8:45 AM, after the 8:00 booker and the 8:30 catch-up (installed/reloaded by ./setup.sh)
@@ -126,6 +136,7 @@ targets:
 | `scheduler` | launchd | daily 8:00 AM |
 | `catch-up` | launchd | daily 8:30 AM — re-books what 8:00 missed |
 | `pattern-gaps` | launchd | daily 8:45 AM — is every STANDING session on the calendar? books what it can, alarms on the rest |
+| `boot-catchup` | launchd | at load + every 15 min — runs a morning job launchd missed while the mini was off |
 | `contract-time` | launchd | hourly — Contract Time 48h/24h court checks + owner email (dry until approved) |
 | `check-waitlists` | launchd | 9:00 · 11:00 · 13:00 · 15:00 · 17:00 daily |
 | `fetch-history` | launchd | Mondays 7:00 AM |

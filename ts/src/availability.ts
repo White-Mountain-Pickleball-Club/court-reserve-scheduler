@@ -12,6 +12,11 @@ import { NaiveDateTime, overlaps } from './datetime'
 import type { ScheduleItem } from './cr/types'
 
 /** One court-hour block already taken on the live schedule. */
+/** "Contract Time" anywhere in an event or pattern name. A contract is a commitment to a paying group (#163). */
+export function isContractTime(name: string | undefined): boolean {
+  return /contract\s*time/i.test(name ?? '')
+}
+
 export interface OccupiedSlot {
   court_num: number
   start: NaiveDateTime

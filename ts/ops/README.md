@@ -9,6 +9,7 @@ through the `courtreserve-api` HTTP service — nothing here drives a browser.
 |---|---|---|
 | `com.whitemountain.listener` | `run-listener.sh` → `src/discord/listener.ts` | always-on (RunAtLoad + KeepAlive) |
 | `com.whitemountain.scheduler` | `run-scheduler.sh` → `cli.ts schedule <14d-out>` | daily 8:00 AM |
+| `com.whitemountain.boot-catchup` | `run-boot-catchup.sh` | at load + every 15 min; runs a morning job (8:00 / 8:30 / 8:45) that has not started today |
 | `com.whitemountain.catch-up` | `run-catch-up.sh` → `cli.ts catch-up --book` | daily 8:30 AM |
 | `com.whitemountain.pattern-gaps` | `run-pattern-gaps.sh` → `cli.ts pattern-gaps --fix` | daily 8:45 AM |
 | `com.whitemountain.contract-time` | `run-contract-time.sh` → `cli.ts contract-time` (dry until `--live` + approval file) | hourly |

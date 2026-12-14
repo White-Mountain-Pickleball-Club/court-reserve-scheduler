@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."   # -> ts/
 # Fleet recorder (D-0154): "started" / "finished", never in the booking's way.
 # shellcheck source=fleet-run.sh
 . "$(dirname "$0")/fleet-run.sh"
+. "$(dirname "$0")/ran-today.sh"; ran_today_mark catch-up
 fleet_run_start scheduler-catch-up "horizon scan and re-book"
 ${WMPC_CATCHUP_CMD:-npx tsx src/cli.ts catch-up --book}; rc=$?
 # The CLI exits non-zero on an unreadable day or a failed re-book.

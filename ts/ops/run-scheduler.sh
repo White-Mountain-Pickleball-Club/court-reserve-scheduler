@@ -13,6 +13,7 @@ DATE="$(date -v+14d '+%m/%d/%Y')"
 # so a partial 8:00 is degraded, not a cut-off.
 # shellcheck source=fleet-run.sh
 . "$(dirname "$0")/fleet-run.sh"
+. "$(dirname "$0")/ran-today.sh"; ran_today_mark scheduler
 fleet_run_start scheduler-daily "booking $DATE; self-heal through 8:30 catch-up"
 LOG_OUT="$(mktemp)"
 ${WMPC_SCHEDULER_CMD:-npx tsx src/cli.ts schedule} "$DATE" 2>&1 | tee "$LOG_OUT"; rc=${PIPESTATUS[0]}

@@ -10,6 +10,7 @@
 set -uo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 cd "$(dirname "$0")/.."   # -> ts/
+. "$(dirname "$0")/ran-today.sh"; ran_today_mark pattern-gaps
 npx tsx src/cli.ts pattern-gaps --fix; rc=$?
 # Heartbeat (daemon D-0052 §4) ONLY on a clean run. A run that left something open exits
 # non-zero and stays SILENT here on purpose: the fleet watchdog turns that silence into an

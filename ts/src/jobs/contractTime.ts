@@ -43,7 +43,7 @@ import type { ContractCheckpoint, ContractHalfFacts, ContractOwner, ContractTime
 import type { DiscordRest } from '../discord/rest'
 import { buildFailureAlertEmbed } from '../discord/notify'
 import { NaiveDateTime } from '../datetime'
-import { readOccurrences, type EventOccurrence } from '../availability'
+import { isContractTime, readOccurrences, type EventOccurrence } from '../availability'
 import { COURTS } from '../recommender'
 import { fixedEventsStateDir } from '../fixedEvents'
 import { fileLedgerMemory } from './patternGaps'
@@ -64,9 +64,7 @@ export const PLAYERS_PER_COURT = 4
 export const HORIZON_HOURS = 72
 
 /** "Contract Time" anywhere in the event name — there are five live today. */
-export function isContractTime(name: string): boolean {
-  return /contract\s*time/i.test(name ?? '')
-}
+export { isContractTime }
 
 // ── The pure half ────────────────────────────────────────────────────────────
 

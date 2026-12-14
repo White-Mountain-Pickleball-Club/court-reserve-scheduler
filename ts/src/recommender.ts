@@ -6,7 +6,7 @@
  * Pass 2 (utilization fill), which is what the parity tests assert against.
  */
 import { NaiveDateTime, overlaps, pyRound } from './datetime'
-import { occupiedSlots, type OccupiedSlot } from './availability'
+import { isContractTime, occupiedSlots, type OccupiedSlot } from './availability'
 import { isOnWeek, onWeekStatus, type Policy } from './policy'
 import { parentEventId, routeEvent, startsAtForbiddenNoon } from './windowRules'
 import { capForCourts, loadParticipantLimits } from './capacity'
@@ -493,7 +493,13 @@ function buildContext(
   }
 
   // ── Pass 0: fixed recurring events ──────────────────────────────────────────
-  for (const fe of policy.fixed_events?.events ?? []) {
+  // A Contract Time pattern is booked BEFORE any other pattern of the day, so it is never the one
+  // left without courts when two patterns ask for the same hour (#163, 2026-12-21: a contract on
+  // 2 courts lost them to an open play and nobody was told). Stable: order is otherwise unchanged.
+  const patternsInOrder = [...(policy.fixed_events?.events ?? [])].sort(
+    (a, b) => Number(isContractTime(b.name)) - Number(isContractTime(a.name)),
+  )
+  for (const fe of patternsInOrder) {
     if (fe.day_of_week !== dayName) continue
     const onWeek = onWeekStatus(fe, td)
     if (onWeek === 'off') continue
