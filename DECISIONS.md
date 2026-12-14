@@ -5709,6 +5709,47 @@ action only on that item's row further down the page. "Scroll to" / anchor links
 for the control. A list long enough to need scrolling with no search or filter at the top when
 a person is expected to look for one entry in it.
 
+### D-0387 — A correction that names examples is a sample of what was missed, not the list — the session names the kind, says why it missed it, and sweeps the whole kind from its source
+
+*2026-12-13 · scope: `infrastructure/reply-brevity/**` · source: the owner, 2026-12-13, showing a session he had corrected with two examples — "The session then just answers those suggestions without thinking forward about how it missed these and what other things it could have missed."*
+
+**Decision.** When the owner says a session missed things and names some, the named
+things are a **sample** of the miss. Before it answers, the session does three things, in
+this order:
+
+1. **Names the kind.** What sort of thing was missed — "features that exist in the product
+   and were not in my account of it", not "the drill builder".
+2. **Says why its way of looking missed it.** Recalled instead of read; read one folder and
+   described the whole; searched for the words it already knew.
+3. **Lists the whole kind from its source and covers every member.** The code, the tables,
+   the screens, the tools — read, not recalled. His examples are where the sweep starts, and
+   the reply says what the sweep covered.
+
+The line is part of the response contract that `brevity-prime.sh` puts beside every prompt,
+at both response levels, and is rule 7 of the response style in `CLAUDE.md`.
+
+**Why.** The case: a session redesigning the player screens was told "Do you know about the
+drill builder? What about coaching reviews. You are glossing over a ton of hard work", and
+opened research into coaching reviews and the drill builder. Two named things were answered;
+the question of what else the same blindness had hidden was not asked. This is the
+correction-side twin of deriving a rule from a partial sample and reporting it as verified.
+
+**Why it is said on every prompt and not behind a trigger.** A trigger was measured first:
+over 3,211 of the owner's prompts in 343 session-history files on the laptop, a pattern for
+dissatisfaction matched 23 and "dissatisfied and names an example" matched 1. His
+corrections do not share vocabulary, so a keyword gate would stay silent on the case it
+exists for. And nothing can judge at `Stop` whether a reply widened a correction without a
+model call. So this is prevention, the same trade D-0259 made: about fifty words beside each
+prompt, and nothing catches a turn that ignores it.
+
+**What it does not fix.** The session in the case did not know the drill builder existed.
+A rule about how to take a correction does not give a session a list of what a product
+contains; that is a separate gap (an inventory of each product's screens, tools and data,
+handed to a session at start).
+
+**Forbids.** Answering only the examples a correction names. Reporting a sweep that was run
+from memory as a sweep of the source. Dropping the line from either response level.
+
 ## Proposed (not binding yet)
 
 - D-0087 — An adopted edit is one row per Court Reserve event updated in place, never a second insert; on a recurring event courts and capacity are pattern facts, not event facts (2026-10-09)
