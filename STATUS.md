@@ -5,6 +5,15 @@
 > and the GitHub issues/PRs linked below.
 
 ---
+## 2026-12-15 — Morning twin routing re-checked against the real policy ([#165](https://github.com/notronwest/CourtReserve-Scheduler/issues/165))
+
+Builder. Routing was already correct; no booking code changed. The Dec 24 Intermediate session was booked at
+1:00 PM on the parent (booking log, 12-10) and later hand-moved to 11:00 in Court Reserve; the Dec 16 Advanced
+Intermediate session is in no scheduler booking log. New `ts/tests/morningTwinLivePolicy.test.ts` pins both on
+their real twins (2441177 / 2441172) via routeEventId, `!book` and the recommender. Python rollback does not
+route (unchanged). Stray dates are for the courtreserve-api move job. PR #166.
+
+---
 ## 2026-12-14 — Contract Time first, never "made way"; morning jobs re-run after a restart ([#163](https://github.com/notronwest/CourtReserve-Scheduler/issues/163))
 
 Builder. Pass 0 of the recommender books Contract Time patterns before any other pattern of the day;
