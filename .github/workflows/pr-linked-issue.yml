@@ -25,6 +25,16 @@ name: PR links an issue
 # token without `pull-requests: read` still gets the old behaviour rather than an
 # error. See wmpc-meta/conventions/backlog.md.
 #
+# WHY THERE ARE TWO LIVE READS AND THE ERROR IS PRINTED (2026-12-18):
+# on courtreserve-api PR #1508 and third-shot-academy PR #933 the `gh api` read
+# failed on every run — first run AND reruns — while the same call passed on
+# wmpc-web and club-dashboard on the same club computer. Its stderr went to
+# /dev/null, so the check silently judged the event payload, a rerun after a
+# body edit re-failed, and the PR sat In Review two days until an empty commit.
+# Now the gh read is tried, then a plain curl to the same REST address with the
+# same token, and every failure is PRINTED, so the next miss names its cause
+# instead of hiding it. Only if BOTH fail does it fall back to the payload.
+#
 # Canonical copy: wmpc-meta/templates/pr-linked-issue.yml. `claude-bootstrap.sh`
 # RE-SYNCS this file into every repo on each run, so fix it HERE, never in a
 # repo's copy — a local edit is overwritten on the next bootstrap.
@@ -39,7 +49,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.WMPC_RUNNER_LABEL || 'ubuntu-latest' }}
     steps:
       - name: Require an issue reference in the PR body
         env:
@@ -58,13 +68,32 @@ jobs:
           BODY="$EVENT_BODY"
           BASE_REF="$EVENT_BASE_REF"
           HEAD_REF="$EVENT_HEAD_REF"
-          if PR_JSON=$(gh api "repos/$REPO/pulls/$PR_NUMBER" 2>/dev/null); then
+          API="${GITHUB_API_URL:-https://api.github.com}/repos/$REPO/pulls/$PR_NUMBER"
+          ERRF=$(mktemp)
+          PR_JSON=""
+          HOW=""
+          if out=$(gh api "repos/$REPO/pulls/$PR_NUMBER" 2>"$ERRF") && printf '%s' "$out" | jq -e '.number' >/dev/null 2>&1; then
+            PR_JSON="$out"; HOW="gh"
+          else
+            echo "::warning::gh could not read PR #$PR_NUMBER: $(tr '\n' ' ' <"$ERRF" | cut -c1-400)"
+            if out=$(curl -sS --fail-with-body --max-time 20 \
+                       -H "Authorization: Bearer $GH_TOKEN" \
+                       -H "Accept: application/vnd.github+json" \
+                       -H "X-GitHub-Api-Version: 2022-11-28" \
+                       "$API" 2>"$ERRF") && printf '%s' "$out" | jq -e '.number' >/dev/null 2>&1; then
+              PR_JSON="$out"; HOW="curl"
+            else
+              echo "::warning::curl could not read PR #$PR_NUMBER either: $(tr '\n' ' ' <"$ERRF" | cut -c1-200) $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+            fi
+          fi
+          rm -f "$ERRF"
+          if [ -n "$PR_JSON" ]; then
             BODY=$(printf '%s' "$PR_JSON" | jq -r '.body // ""')
             BASE_REF=$(printf '%s' "$PR_JSON" | jq -r '.base.ref')
             HEAD_REF=$(printf '%s' "$PR_JSON" | jq -r '.head.ref')
-            echo "Read PR #$PR_NUMBER live from the API ($HEAD_REF -> $BASE_REF)."
+            echo "Read PR #$PR_NUMBER live from the API via $HOW ($HEAD_REF -> $BASE_REF)."
           else
-            echo "::warning::Could not read PR #$PR_NUMBER from the API; judging the event payload instead. A rerun will NOT pick up a body edit."
+            echo "::warning::Could not read PR #$PR_NUMBER live by either route (errors above); judging the event payload instead. A rerun will NOT pick up a body edit — push a commit or edit the body again."
           fi
 
           # A PROMOTION (main → production) closes nothing by definition: it ships
