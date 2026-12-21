@@ -45,3 +45,10 @@ supabase/.temp/
 *.tmp
 
 ppa_calendar_cache.json
+
+# wmpc-managed: secrets copies (convention-sync)
+.env.*
+!.env.example
+!.env.*.example
+!.env.template
+!.env.*.template
