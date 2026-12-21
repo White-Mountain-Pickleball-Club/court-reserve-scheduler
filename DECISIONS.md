@@ -5459,47 +5459,6 @@ action only on that item's row further down the page. "Scroll to" / anchor links
 for the control. A list long enough to need scrolling with no search or filter at the top when
 a person is expected to look for one entry in it.
 
-### D-0387 — A correction that names examples is a sample of what was missed, not the list — the session names the kind, says why it missed it, and sweeps the whole kind from its source
-
-*2026-12-13 · scope: `infrastructure/reply-brevity/**` · source: the owner, 2026-12-13, showing a session he had corrected with two examples — "The session then just answers those suggestions without thinking forward about how it missed these and what other things it could have missed."*
-
-**Decision.** When the owner says a session missed things and names some, the named
-things are a **sample** of the miss. Before it answers, the session does three things, in
-this order:
-
-1. **Names the kind.** What sort of thing was missed — "features that exist in the product
-   and were not in my account of it", not "the drill builder".
-2. **Says why its way of looking missed it.** Recalled instead of read; read one folder and
-   described the whole; searched for the words it already knew.
-3. **Lists the whole kind from its source and covers every member.** The code, the tables,
-   the screens, the tools — read, not recalled. His examples are where the sweep starts, and
-   the reply says what the sweep covered.
-
-The line is part of the response contract that `brevity-prime.sh` puts beside every prompt,
-at both response levels, and is rule 7 of the response style in `CLAUDE.md`.
-
-**Why.** The case: a session redesigning the player screens was told "Do you know about the
-drill builder? What about coaching reviews. You are glossing over a ton of hard work", and
-opened research into coaching reviews and the drill builder. Two named things were answered;
-the question of what else the same blindness had hidden was not asked. This is the
-correction-side twin of deriving a rule from a partial sample and reporting it as verified.
-
-**Why it is said on every prompt and not behind a trigger.** A trigger was measured first:
-over 3,211 of the owner's prompts in 343 session-history files on the laptop, a pattern for
-dissatisfaction matched 23 and "dissatisfied and names an example" matched 1. His
-corrections do not share vocabulary, so a keyword gate would stay silent on the case it
-exists for. And nothing can judge at `Stop` whether a reply widened a correction without a
-model call. So this is prevention, the same trade D-0259 made: about fifty words beside each
-prompt, and nothing catches a turn that ignores it.
-
-**What it does not fix.** The session in the case did not know the drill builder existed.
-A rule about how to take a correction does not give a session a list of what a product
-contains; that is a separate gap (an inventory of each product's screens, tools and data,
-handed to a session at start).
-
-**Forbids.** Answering only the examples a correction names. Reporting a sweep that was run
-from memory as a sweep of the source. Dropping the line from either response level.
-
 ### D-0397 — A booking-system change goes through the booking service; a missing endpoint is built, never done by hand
 
 *2026-12-18 · scope: `courtreserve-api/courtreserve_api/**, club-dashboard/web/src/**, daemon/infrastructure/hand-work-gate/**, daemon/infrastructure/decision-register/render.sh, daemon/decisions/**, courtreserve-api/courtreserve_api/pos.py` · source: Combines two records that state one rule. D-0282 (2026-11-06) — the owner 2026-11-06, after a session spent thirty minutes adding member accounts by hand in the booking admin and the records failed afterwards — "Add a gate into every decision related to CR to Use the API -- Just worked a session for 30 minutes that tried to add members manually and after that they failed / Anything asked to be done to CR should use the API and if the API doesn't exists they should create it -- we went over this a million times". Extends D-0199's hand-work gate to the act it could not see, and supplies the enforcement D-0108 clause 1 and D-0110 were written without. D-0321 (2026-11-14) — the owner 2026-11-14, after a session answered "how do I add a POS item" with a map and nothing callable — "We need to make sure that when the system is asked to do something like this (seemingly a one-off) it does it and creates or updates an API so the next time something like this is needed -- its done". The fourth statement of one rule: D-0199 (the second hand-build is the defect), the owner 2026-10-31 ("that task turns into a repeatable service that can be used again without having to ask"), D-0282 ("if the API doesn't exist they should create it -- we went over this a million times"), and now this one.*
@@ -6060,6 +6019,47 @@ itself. Presence records carry the session pid, so a record whose pid is an
 **ancestor** of the hook is self. The env var is still used when present. Both the
 recognition and the fact that ancestry is not a blanket bypass are pinned by cases.
 
+### D-0406 — A session starts holding a list of what its product contains, read from the code; a corrected turn's sweep is checked weekly against it
+
+*2026-12-21 · scope: `infrastructure/reply-brevity/**, infrastructure/product-contents/**` · source: the owner, 2026-12-13, on a session he had corrected with two examples — "The session then just answers those suggestions without thinking forward about how it missed these and what other things it could have missed." Ruled in daemon drain f0c06417 (daemon#2117), 2026-12-21.*
+
+**Decision.** D-0387 stands in full and gains its missing source and its check.
+
+1. **The rule is unchanged.** When the owner says a session missed things and names some, the
+   named things are a sample. The session names the kind, says why its way of looking missed it,
+   and lists the whole kind from its source and covers every member. It stays in the response
+   contract beside every prompt at both levels, and is rule 7 of the response style in `CLAUDE.md`.
+2. **Every session starts holding the source.** Each repo on the register's list has a generated
+   contents list — its screens, its tools and endpoints, its scheduled jobs, the tables it creates,
+   and every folder — at `infrastructure/product-contents/contents/<repo>.md`. It is written by
+   `generate.py` from the repo's `origin/main` at one commit, never by hand and never from a working
+   tree, and names that commit. A SessionStart hook prints the list for the repo the session opened
+   in (counts and the first entries of each section, the commit, whether main has moved since, and
+   the path to the full list). A session outside the list's repos prints nothing.
+3. **The list follows the code.** `refresh.sh` runs daily on the CoS host, regenerates every list,
+   and pushes only the lists that changed to main from a throwaway worktree (the pre-push allowlist
+   admits exactly that path). An unchanged commit writes identical bytes, so a quiet day commits
+   nothing. It beats as job `product-contents`.
+4. **The check is a reading, not a gate.** Once a week, on Friday, the technology review samples three turns
+   from the week's session history where the owner corrected a session with examples, and scores
+   each on the three steps, the third against that product's contents list. The scores go in the
+   week's review; two misses in a row on the same step is a finding for the next week's work.
+
+**Why.** D-0387's own "what it does not fix": the session in the case did not know the drill builder
+existed, and a rule about taking a correction cannot give a session a list it never had. A
+hand-written list rots exactly the way recall does, so the list is derived from the code and stamped
+with its commit. The check stays prevention for D-0387's measured reason — over 3,211 of the
+owner's prompts a pattern for "dissatisfied and names an example" matched once, and judging at
+`Stop` whether a reply widened a correction needs a model call on every turn. With a list in hand
+the miss becomes checkable after the fact, which is what the weekly sample does. The list reads the
+fleet's own declaration styles (the React router, FastAPI/Express/Worker routes, `capabilities.json`,
+database functions, launchd plists, workflow, Worker and database crons, SQL `create table`); a
+feature built any other way still appears under Parts, which lists every folder.
+
+**Forbids.** Answering only the examples a correction names. Reporting a sweep that was run from
+memory as a sweep of the source. Hand-editing a contents list. Dropping the rule from either
+response level. A Stop-time gate that refuses a reply on this rule without a measured way to judge it.
+
 ## Proposed (not binding yet)
 
 - D-0087 — An adopted edit is one row per Court Reserve event updated in place, never a second insert; on a recurring event courts and capacity are pattern facts, not event facts (2026-10-09)
@@ -6081,3 +6081,4 @@ recognition and the fact that ancestry is not a blanket bypass are pinned by cas
 - D-0248 — A cancelled occurrence of a standing session is withdrawn, not missing — the sweep never books it back (2026-10-28) → superseded by D-0315
 - D-0282 — Every Court Reserve write goes through courtreserve-api; a missing endpoint is built, never hand-driven (2026-11-06) → superseded by D-0397
 - D-0323 — A clinic slot belongs to a place, and Concord is the second one (2026-11-14) → superseded by D-0328
+- D-0387 — A correction that names examples is a sample of what was missed, not the list — the session names the kind, says why it missed it, and sweeps the whole kind from its source (2026-12-13) → superseded by D-0406
