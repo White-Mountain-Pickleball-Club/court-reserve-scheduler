@@ -6,9 +6,15 @@ name: PR links an issue
 # link, so they don't count). Prerequisite/partial work gets its OWN small
 # tracking issue and Closes that (add `Part of #<feature>` for context).
 #
-# ONE exemption: a PROMOTION PR (base `production`, head `main`) closes nothing —
-# its issues closed when they merged to main — so it is skipped by shape, never by
-# a throwaway tracking issue (Ron, 2026-10-08).
+# TWO exempt shapes, both into `production`: a PROMOTION PR (head `main`) and a
+# pinned RELEASE PR (head `release/*`) close nothing — their issues closed when
+# they merged to main — so they are skipped by shape, never by a throwaway
+# tracking issue (Ron, 2026-10-08). A `release/*` head into `main` is NOT exempt.
+#
+# WHY THE PINNED-RELEASE SHAPE IS HERE (2026-12-20): wmpc-web carried it as a
+# local edit; the 87afff4 convention sync overwrote that copy with this one and
+# the pinned release wmpc-web #827 went red on this check. It lives in the
+# canonical copy now, so a sync can no longer take it away.
 #
 # WHY IT READS THE BODY FROM THE API, NOT THE EVENT PAYLOAD (2026-10-12):
 # `types: [edited]` normally re-runs this gate when you add the keyword, with no
@@ -104,6 +110,17 @@ jobs:
             echo "✓ promotion PR (main → production) — exempt from the closes-an-issue rule."
             exit 0
           fi
+
+          # A pinned release (release/<repo>-<sha> → production) closes nothing for
+          # the same reason. Only into production: a release/* head into main is not.
+          case "$HEAD_REF" in
+            release/*)
+              if [ "$BASE_REF" = "production" ]; then
+                echo "✓ pinned release PR ($HEAD_REF → production) — closes nothing by definition; exempt from the closes-an-issue rule."
+                exit 0
+              fi
+              ;;
+          esac
 
           if printf '%s' "$BODY" | grep -iqE '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+'; then
             echo "✓ PR closes a board issue."
