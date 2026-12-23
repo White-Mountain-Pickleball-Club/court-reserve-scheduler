@@ -6060,6 +6060,22 @@ feature built any other way still appears under Parts, which lists every folder.
 memory as a sweep of the source. Hand-editing a contents list. Dropping the rule from either
 response level. A Stop-time gate that refuses a reply on this rule without a measured way to judge it.
 
+### D-0407 — Every private app's checks run on the club computer — no measuring first, and GitHub's machines are only a fallback
+
+*2026-12-23 · scope: `infrastructure/ci-runner/RUNNER-REPOS, infrastructure/ci-runner/**, .github/workflows/**` · source: Ron 2026-12-23, Duet voice call, 3:24 and 3:26 PM ET ("I don't think we should be running any of the tests on GitHub"; on denying the GitHub payment card f3c8d7ae: "as long as that deny forces Damon to ensure that all of our tests are run on the club mini for all of our applications"). First asked 2026-11-27 ("Move all of them to the club computer now"). GitHub's email of 2026-12-22 13:19Z: 100% of 3,000 included minutes used, reset 2027-01-01. Audit and moves: daemon request bc50bf2a, daemon#2152.*
+
+**Decision.** Amends D-0226. Every **private** repo's checks — tests, smoke runs, gates, scheduled jobs — run on a runner on the club computer (`BUILDER-HOST`). Three rules:
+
+1. **No measuring first.** D-0226 and RUNNER-REPOS said to measure a repo's spend before giving it a runner, because a runner is another service to watch. Ron has now said twice that cost is not the test: all of them move. A new private repo gets its runner when its first workflow lands.
+2. **Every `runs-on` reads the switch.** `runs-on: ${{ vars.WMPC_RUNNER_LABEL || 'ubuntu-latest' }}` (or a matrix leg built the same way), with the repo variable set to `wmpc` once its runner is online. The fallback stays: it is what lets a repo keep working if its runner is retired, and it is why a cleared variable is a visible choice rather than an edit to every file.
+3. **The exceptions are rules, not leftovers.** A **public** repo never gets a runner (D-0226 rule 2) — it is $0 on GitHub, and a stranger's pull request would run its code beside the club credentials; taking a public repo private is Ron's call, not a CI change. A repo with **another collaborator** waits for a walled account (D-0286) and stays on GitHub only until that account exists.
+
+State on 2026-12-23 (jobs since 12-16, read per job): on the club computer — club-dashboard, daemon, wmpc-web, third-shot-academy, wmpc-mcp, qbo-api, courtreserve-api (one check carded, courtreserve-api#1649); moved this day — club-phone, lesson-analyzer, pb-drills, marketing-api, tournament-launch; waiting on a walled account — rating-session-manager, court-cameras, roundtable-mcp (daemon#2152); public — tournament-manager, court-reserve-scheduler.
+
+**Why.** GitHub's included minutes ran out on 2026-12-22 and every job on its machines began failing unstarted — the phone system's daily smoke check at 17:51Z was one. A repo left on GitHub is not "cheap until measured"; it is a check that silently stops running whenever the account's allowance or card does.
+
+**Forbids.** A bare `runs-on: ubuntu-*` (or `macos-*`) in a private repo's workflow. Leaving a private repo off RUNNER-REPOS once its runner is online. Giving a public repo a runner. Running a repo with an outside collaborator as the owner (D-0286).
+
 ## Proposed (not binding yet)
 
 - D-0087 — An adopted edit is one row per Court Reserve event updated in place, never a second insert; on a recurring event courts and capacity are pattern facts, not event facts (2026-10-09)
