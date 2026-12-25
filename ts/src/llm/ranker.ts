@@ -10,7 +10,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk'
 import { NaiveDateTime } from '../datetime'
-import type { Policy } from '../policy'
+import { maxOccurrencesFor, type Policy } from '../policy'
 import { loadPopularityFull, loadTimePatterns } from '../history'
 import {
   APPROVED_EVENTS,
@@ -221,7 +221,6 @@ export function userPrompt(input: LlmRankerInput): string {
   const win = weekdays.includes(dayName)
     ? policy.operating_windows.weekday
     : policy.operating_windows.weekend
-  const maxOcc = policy.hard_constraints['3_max_occurrences_per_event_per_day'].limit
   const satThr = policy.hard_constraints['4_required_level_coverage'].saturation_threshold ?? 2
 
   const pass0Hrs = pass0Recs.reduce(
@@ -256,7 +255,7 @@ export function userPrompt(input: LlmRankerInput): string {
   lines.push('')
 
   const occParts = APPROVED_EVENTS_ORDER.map(
-    (e) => `${ABBREV[e.level]}(${e.id})=${eventCounts.get(e.id) ?? 0}/${maxOcc}`,
+    (e) => `${ABBREV[e.level]}(${e.id})=${eventCounts.get(e.id) ?? 0}/${maxOccurrencesFor(policy, e.id)}`,
   )
   lines.push('OCCURRENCE COUNTS used/limit:  ' + occParts.join('  '))
   lines.push('')
@@ -416,7 +415,6 @@ export function parseBookings(
   eventCounts: Map<number, number>,
   policy: Policy,
 ): Recommendation[] {
-  const maxOcc = policy.hard_constraints['3_max_occurrences_per_event_per_day'].limit
   const minGapH = policy.hard_constraints['3b_min_gap_same_event_hours'].hours
 
   const slotLookup = new Map<string, { ss: NaiveDateTime; se: NaiveDateTime }>()
@@ -441,7 +439,7 @@ export function parseBookings(
     const slotKey = `${courtNum}|${startHhmm}`
     if (!slotLookup.has(slotKey)) continue
     if (usedSlots.has(slotKey)) continue
-    if ((localCounts.get(eid) ?? 0) >= maxOcc) continue
+    if ((localCounts.get(eid) ?? 0) >= maxOccurrencesFor(policy, eid)) continue
 
     const { ss, se } = slotLookup.get(slotKey)!
 

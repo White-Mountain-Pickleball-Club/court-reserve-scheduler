@@ -161,3 +161,34 @@ describe('callLlmRanker — with a stubbed client', () => {
     await expect(callLlmRanker(baseInput({ client: stub as never }))).rejects.toThrow(/No book_slots/)
   })
 })
+
+describe('daily limit shown to the model (per_event_overrides)', () => {
+  const realPolicy = JSON.parse(
+    readFileSync(resolve(FX, '..', '..', '..', 'policy.json'), 'utf8'),
+  ) as Policy
+  const hc = realPolicy.hard_constraints['3_max_occurrences_per_event_per_day']
+
+  it('prints each event its own limit, from the real policy.json', () => {
+    const line = userPrompt(baseInput({ policy: realPolicy }))
+      .split('\n')
+      .find((l) => l.startsWith('OCCURRENCE COUNTS'))!
+    expect(Object.keys(hc.per_event_overrides ?? {}).length).toBeGreaterThan(0)
+    for (const e of APPROVED_EVENTS_ORDER) {
+      const want = hc.per_event_overrides?.[String(e.id)]?.limit ?? hc.limit
+      expect(line).toContain(`(${e.id})=0/${want}`)
+    }
+    expect(line).toContain('(1672774)=0/1')
+  })
+
+  it('the re-check drops a second session of an overridden event, like the prompt says', () => {
+    const counts = zeroCounts()
+    counts.set(1672774, 1)
+    const recs = parseBookings(
+      [{ event_id: 1672774, court_num: 4, start_time: '09:00' }] as never,
+      [slot(4, '09:00', '11:00')],
+      counts,
+      realPolicy,
+    )
+    expect(recs).toHaveLength(0)
+  })
+})
