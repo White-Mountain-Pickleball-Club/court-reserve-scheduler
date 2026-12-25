@@ -135,6 +135,13 @@ export interface Policy {
   [k: string]: unknown
 }
 
+/** The daily occurrence limit for one event: its `per_event_overrides` entry, else the general limit.
+ *  The one source for the recommender, the ranker prompt and the ranker re-check. */
+export function maxOccurrencesFor(policy: Policy, eventId: number): number {
+  const c = policy.hard_constraints['3_max_occurrences_per_event_per_day']
+  return c.per_event_overrides?.[String(eventId)]?.limit ?? c.limit
+}
+
 /** Default: `policy.json` at the repo root (one level above `ts/`). */
 const DEFAULT_POLICY_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),

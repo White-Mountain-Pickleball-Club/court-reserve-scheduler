@@ -7,7 +7,7 @@
  */
 import { NaiveDateTime, overlaps, pyRound } from './datetime'
 import { isContractTime, occupiedSlots, type OccupiedSlot } from './availability'
-import { isOnWeek, onWeekStatus, type Policy } from './policy'
+import { isOnWeek, maxOccurrencesFor, onWeekStatus, type Policy } from './policy'
 import { parentEventId, routeEvent, startsAtForbiddenNoon } from './windowRules'
 import { capForCourts, loadParticipantLimits } from './capacity'
 import { loadPopularity, popularityScore, type PopularityScores } from './history'
@@ -258,11 +258,7 @@ function buildContext(
   // ── Occurrence limits + gap ─────────────────────────────────────────────────
   const occConstraint = policy.hard_constraints['3_max_occurrences_per_event_per_day']
   const maxOcc = occConstraint.limit
-  const occOverrides = new Map<number, number>()
-  for (const [k, v] of Object.entries(occConstraint.per_event_overrides ?? {})) {
-    occOverrides.set(Number(k), v.limit)
-  }
-  const maxOccFor = (eid: number): number => occOverrides.get(eid) ?? maxOcc
+  const maxOccFor = (eid: number): number => maxOccurrencesFor(policy, eid)
 
   const minGapHours = policy.hard_constraints['3b_min_gap_same_event_hours'].hours
 
