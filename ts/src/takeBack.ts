@@ -21,7 +21,7 @@ export interface RobotBooking {
   start: string // "HH:MM"
   end?: string
   courts: string // courtsKey
-  /** The daily log says it was a weekly slot, not a pick of the robot's own. */
+  /** Weekly slot or the robot's own pick, as the daily log says. Absent in a log from before it said. */
   standing?: boolean
 }
 
@@ -38,7 +38,7 @@ export function readRobotBookings(logsDir: string, date: string, written: Courts
         out.set(id, {
           start: to24h(String(r.start_time)),
           end: to24h(String(r.end_time)),
-          standing: r.standing === true,
+          standing: typeof r.standing === 'boolean' ? r.standing : undefined,
           courts: courtsKey([Number(r.court_num), ...((r.extra_court_nums as number[]) ?? []).map(Number)]),
         })
       }
@@ -151,6 +151,15 @@ function whyItStays(h: Holder, item: ScheduleItem, day: NaiveDateTime, ctx: Take
   }
   // Booked as a weekly session, though no slot matches it now: the slot has moved or changed event.
   if (row || robot.standing) return 'a weekly session whose slot has changed'
+  // A log from before it said: a committed or protected row with no event is booked on a general event
+  // and is in no ledger, so nothing on that event can be told from it.
+  if (robot.standing === undefined) {
+    const unsure = ctx.patterns.some(
+      (p) => p.event_id == null && p.kind !== 'clinic_slot' && ctx.levels.levelOf(p, day) !== 'standard' &&
+        (!p.level || LEVEL_TO_EVENT_ID[p.level] === undefined || LEVEL_TO_EVENT_ID[p.level] === h.event_id),
+    )
+    if (unsure) return 'may be a weekly session'
+  }
   // Filler is proved by the daily log; a bare courts-written entry has no start to check.
   return robot.start && isFillerEvent(h.event_id) ? null : 'not placed by the robot'
 }

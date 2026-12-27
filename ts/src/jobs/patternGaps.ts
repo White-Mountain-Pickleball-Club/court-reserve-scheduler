@@ -691,7 +691,9 @@ export async function runPatternGaps(
   const baseline = Boolean(deps.memory) && prior === null && patternsLive
   let ledger: SeenLedger = prior ?? {}
   if (baseline) {
-    ledger = recordSeen({}, resolved.events, items, seenDates, { baseline: true })
+    // Only the ordinary horizon: further out the booking ledger alone says what a person removed.
+    const near = seenDates.filter((d) => d.formatYmd() <= today.addHours(24 * horizon).formatYmd())
+    ledger = recordSeen({}, resolved.events, items, near, { baseline: true })
     log(
       'no memory of earlier runs — recorded the calendar as it stands and left it alone; ' +
         'dates that come into range from tomorrow are repaired as usual',
@@ -702,6 +704,19 @@ export async function runPatternGaps(
   const standingView = await readStandingLedger(cr, dates[0].formatYmd(), seenDates[seenDates.length - 1].formatYmd(), log)
   const yielded: YieldedLedger = {}
   for (const [k, v] of Object.entries(deps.yielded?.load() ?? {})) if (k.slice(0, 10) >= dates[0].formatYmd()) yielded[k] = v
+  // On the calendar after all, or booked again since: no longer ours to explain if it goes missing.
+  for (const [k, v] of Object.entries(yielded)) {
+    const [ymd, start, event] = k.split('|')
+    const back = items.some(
+      (i) =>
+        i.StartDateTime && !isCancelled(i) &&
+        (Number(i.Id) === v.occurrence_id ||
+          (String(i.EventId) === event && NaiveDateTime.fromISO(i.StartDateTime).ms === NaiveDateTime.fromYMDHM(ymd, start).ms)),
+    )
+    if (!back) continue
+    delete yielded[k]
+    if (fix && patternsLive) deps.yielded?.save(yielded)
+  }
   const gaps = scanPatternGaps(
     resolved.events, items, dates, undefined, ledger, { view: standingView, today: dates[0] },
     levels ? { levels, ordinaryTo } : undefined,
@@ -1105,6 +1120,8 @@ class TakeBack {
 
   /** The service re-reads sign-ups live and refuses on any, or on a count it cannot read. */
   private async cancel(h: Holder, why: string, dryRun: boolean): Promise<'done' | 'refused' | 'unknown'> {
+    // Only a refusal before anything was submitted proves the session is still there. `success: false`
+    // can also mean Court Reserve took the cancel and the service could not confirm it.
     let outcome: 'refused' | 'unknown' = 'unknown'
     try {
       const res = (await this.cr.cancel({
@@ -1115,7 +1132,6 @@ class TakeBack {
         reason: why,
       })) as { success?: boolean; error?: string }
       if (res?.success === true) return 'done'
-      if (res?.success === false) outcome = 'refused'
       this.d.log(`left ${h.name} ${h.start.formatDate()} ${h.start.formatHm()} alone: ${res?.error ?? 'Court Reserve did not confirm'}`)
     } catch (e) {
       if (/-> 4\d\d\b/.test(String(e))) outcome = 'refused'

@@ -83,6 +83,7 @@ export function saveBookingLog(
   booked: number,
   failed: number,
   results: AutoBookResult[],
+  isStanding: (rec: AutoBookResult['recommendation']) => boolean,
   policyProvenance?: PolicyProvenance | null,
   fixedEvents?: {
     source: FixedEventsResult['source']
@@ -105,6 +106,8 @@ export function saveBookingLog(
       ...r.recommendation,
       success: r.success,
       occurrence_id: r.occurrence_id ?? null,
+      // Whether it was a weekly slot or the robot's own pick: only a pick may give way as filler.
+      standing: isStanding(r.recommendation),
       error: r.error ?? null,
     })),
   }
@@ -303,7 +306,16 @@ export async function runScheduler(
       dirname(deps.pendingPath),
       `booking_log_${targetDate.replace(/\//g, '-')}.json`,
     )
-    saveBookingLog(logPath, targetDate, booked, failed, results, provenance, {
+    const isStanding = (rec: AutoBookResult['recommendation']): boolean =>
+      patternEvents.some(
+        (p) =>
+          p.day_of_week === target.weekdayName() &&
+          isOnWeek(p, target) &&
+          clockToAmPm(p.start_time) === rec.start_time &&
+          // A row with no event is booked on its level's general event, so its hour alone matches.
+          (p.event_id == null ? p.kind !== 'clinic_slot' : parentEventId(policy, p.event_id) === parentEventId(policy, rec.event_id)),
+      )
+    saveBookingLog(logPath, targetDate, booked, failed, results, isStanding, provenance, {
       source: fixedResult.source,
       skipped: stats.skipped_fixed_events,
       expired: fixedResult.expired.length,

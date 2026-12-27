@@ -114,7 +114,7 @@ describe('the daily run', () => {
     const d = NaiveDateTime.parseDate(THU_MDY)
     const view = (early: boolean) => ({
       startedOn: '2026-11-20', booked: new Set([`event:${UNLEASHED}|${THU}|10:00`]),
-      byOccurrence: new Map([[1, { key: `event:${UNLEASHED}`, ymd: THU, start: '10:00', early }]]),
+      rows: [{ key: `event:${UNLEASHED}`, ymd: THU, start: '10:00', early }],
     })
     for (const levels of [null, buildLevels(payload({ enabled: false }), loadPolicy())]) {
       const ctx = { policy: loadPolicy(), levels, seen: {}, yielded: {} as YieldedLedger }
@@ -139,13 +139,14 @@ describe('the daily run', () => {
 let logsDir: string
 beforeEach(() => { logsDir = mkdtempSync(join(tmpdir(), 'levels-')) })
 /** What the 8:00 run wrote down as its own. */
-const robotPlaced = (...items: ScheduleItem[]): void => {
+const robotPlaced = (...items: ScheduleItem[]): void => logged({}, ...items)
+const logged = (extra: Record<string, unknown>, ...items: ScheduleItem[]): void => {
   const clock = (iso: string) => NaiveDateTime.fromISO(iso).formatTime()
   writeFileSync(join(logsDir, 'booking_log_01-07-2027.json'), JSON.stringify({
     booked: items.length,
     results: items.map((i) => {
       const [court_num, ...extra_court_nums] = [...i.Courts!.matchAll(/#(\d)/g)].map((m) => Number(m[1]))
-      return { success: true, occurrence_id: i.Id, event_id: i.EventId, court_num, extra_court_nums, start_time: clock(i.StartDateTime!), end_time: clock(i.EndDateTime!) }
+      return { ...extra, success: true, occurrence_id: i.Id, event_id: i.EventId, court_num, extra_court_nums, start_time: clock(i.StartDateTime!), end_time: clock(i.EndDateTime!) }
     }),
   }))
 }
@@ -159,7 +160,7 @@ interface Setup {
   schedule?: (calendar: ScheduleItem[], read: number) => ScheduleItem[]
   cancel?: (r: { res_id: string; dry_run?: boolean }) => unknown
   yielded?: YieldedLedger
-  seen?: SeenLedger
+  seen?: SeenLedger | null
   reported?: ReportedLedger
   opts?: PatternGapsOptions
 }
@@ -192,7 +193,7 @@ async function sweep(s: Setup) {
     rest: { postEmbed: async (p: unknown) => { calls.posted.push(p); return 'm' } } as never,
     policy: policyWith([]),
     logsDir,
-    memory: { load: () => s.seen ?? {}, save: () => {} },
+    memory: { load: () => (s.seen === undefined ? {} : s.seen), save: () => {} },
     courtsWritten: { load: () => s.written ?? {}, save: () => {} },
     reported: { load: () => saved.reported, save: (l) => { saved.reported = l } },
     yielded: { load: () => saved.yielded, save: (l) => { saved.yielded = { ...l } } },
@@ -311,6 +312,28 @@ describe('the morning sweep with levels on', () => {
       [{ ...committed, event_id: undefined, level: 'Advanced' }, []],
     ]
     for (const [row, l] of cases) expect((await sweep({ rows: [ten, row], calendar: [booked], ledger: l })).cancelled).toEqual([])
+  })
+  it('a contract row with no event, whose time has since changed, is safe whether or not the log says so', async () => {
+    const booked = item(51, FILLER, 'Co-ed Advanced Open Play', [1, 2, 3, 4])
+    const moved = slot(90, "Women's Advanced Contract Time", FILLER, '15:00', '17:00', { event_id: undefined, level: 'Advanced' })
+    for (const extra of [{}, { standing: true }]) {
+      logged(extra, booked)
+      expect((await sweep({ rows: [ten, moved], calendar: [booked] })).cancelled).toEqual([])
+    }
+    logged({ standing: false }, booked)
+    expect((await sweep({ rows: [ten, moved], calendar: [booked] })).cancelled).toEqual(['51'])
+  })
+  it('an unconfirmed cancel is remembered, and forgotten once the session is seen again', async () => {
+    robotPlaced(filler)
+    const r = await sweep({ rows: [ten], calendar: [filler], cancel: (q) => ({ success: q.dry_run === true }) })
+    expect(r.bookedThu).toEqual([])
+    expect(Object.keys(r.saved.yielded)).toHaveLength(1)
+    const next = await sweep({ rows: [ten], calendar: [{ ...filler, MembersCount: 2 }], yielded: r.saved.yielded })
+    expect(next.saved.yielded).toEqual({})
+  })
+  it('a lost memory file does not stop a protected slot three weeks out', async () => {
+    const r = await sweep({ rows: [ten], calendar: [], seen: null })
+    expect(r.booked.map((b) => b.date)).toEqual(['1/14/2027'])
   })
   it('a weekly session a person made longer keeps its court', async () => {
     const longer = item(42, DRILL, 'Group Drill', [1, 2, 3, 4], '10:00', '13:00')

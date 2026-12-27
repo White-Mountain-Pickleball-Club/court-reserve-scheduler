@@ -137,8 +137,8 @@ export function dropSettled(
   const today = items.filter(
     (i) => i.StartDateTime && !isCancelled(i) && NaiveDateTime.fromISO(i.StartDateTime).formatYmd() === ymd,
   )
-  const rows = [...(ctx.ledger?.byOccurrence ?? new Map()).entries()].filter(([, r]) => r.ymd === ymd)
-  const bookedEarly = (i: ScheduleItem): boolean => rows.some(([id, r]) => r.early && id === Number(i.Id))
+  const early = (ctx.ledger?.rows ?? []).filter((r) => r.early && r.ymd === ymd)
+  const bookedEarly = (i: ScheduleItem): boolean => ctx.ledger?.byOccurrence?.get(Number(i.Id))?.early === true
   const withheld: Withheld[] = []
   for (const [key, y] of Object.entries(ctx.yielded)) {
     const [day, start, event] = key.split('|')
@@ -165,7 +165,7 @@ export function dropSettled(
     if (mine.some((i) => !claimed.has(startOf(i)))) return 'is already on the calendar at another time'
     if (today.some((i) => startOf(i) === p.start_time && isSession(i, p, family))) return null
     const keys = [patternKey(p), patternKey(raw)]
-    if (rows.some(([, r]) => r.early && keys.includes(r.key) && r.start === p.start_time)) return 'was booked early and a person took it off'
+    if (early.some((r) => keys.includes(r.key) && r.start === p.start_time)) return 'was booked early and a person took it off'
     if (!ctx.ledger) {
       if (strict) return 'cannot be checked: the booking record could not be read'
       // Neither the levels nor the record can be read: only a session already seen there is left alone.

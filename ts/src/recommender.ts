@@ -66,8 +66,6 @@ export interface Recommendation {
   extra_court_ids: number[]
   extra_court_nums: number[]
   max_participants: number
-  /** A weekly slot, not one of the robot's own picks. */
-  standing?: boolean
 }
 
 export interface RecommendationDict {
@@ -80,7 +78,6 @@ export interface RecommendationDict {
   extra_court_ids: number[]
   extra_court_nums: number[]
   max_participants: number
-  standing?: boolean
   date: string
   start_time: string
   end_time: string
@@ -97,7 +94,6 @@ export function toDict(r: Recommendation): RecommendationDict {
     extra_court_ids: r.extra_court_ids,
     extra_court_nums: r.extra_court_nums,
     max_participants: r.max_participants,
-    ...(r.standing ? { standing: true } : {}),
     date: r.start.formatDate(),
     start_time: r.start.formatTime(),
     end_time: r.end.formatTime(),
@@ -626,7 +622,6 @@ function buildContext(
     const maxP = capForCourts(limits, courtsAssigned.length, fe.name)
     const override = distinctId !== undefined ? { name: fe.name, level: feLevel } : undefined
     add(eid, primary, feStart, feEnd, extras, maxP, override)
-    if (levels) recommendations[recommendations.length - 1].standing = true
   }
 
   const saturationThreshold =
