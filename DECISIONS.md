@@ -6105,6 +6105,7 @@ State on 2026-12-23 (jobs since 12-16, read per job): on the club computer — c
 7. **What can give way must be proved, and unproved is untouchable.** Filler is an occurrence id in the
    robot's own booking log, on one of the robot's general open play events, that no standing slot matches
    and the standing-bookings ledger does not list, still at the time and courts the robot gave it.
+   The log must say it was not a weekly session; one written before the scheduler recorded that proves nothing.
    Standard is an occurrence the ledger lists by its own id, at its slot's hours and on the courts the
    robot last gave it. A weekly session whose slot has since moved or changed event keeps its court.
    A reservation with no event, an event with no pattern row, a session a person moved, narrowed
