@@ -101,10 +101,36 @@ describe('the daily run', () => {
     const d = NaiveDateTime.parseDate(THU_MDY)
     const booked = { startedOn: '2026-11-20', booked: new Set([`event:${UNLEASHED}|${THU}|10:00`]) }
     const ctx = { policy: loadPolicy(), levels: on(), ledger: booked, seen: {}, yielded: {} as YieldedLedger }
-    expect(dropSettled([eight, ten], [], d, ctx)).toEqual([eight])
-    expect(dropSettled([ten], [item(1, UNLEASHED, 'x', [1])], d, ctx)).toEqual([ten])
-    expect(dropSettled([ten], [], d, { ...ctx, ledger: null })).toEqual([])
-    expect(dropSettled([drill], [], d, { ...ctx, yielded: { [`${THU}|10:00|${DRILL}`]: { occurrence_id: 1, for: 'x' } } })).toEqual([])
+    const left = (rows: FixedEvent[], items: ScheduleItem[], c: Parameters<typeof dropSettled>[3]) => dropSettled(rows, items, d, c).patterns
+    expect(left([eight, ten], [], ctx)).toEqual([eight])
+    expect(left([ten], [item(1, UNLEASHED, 'x', [1])], ctx)).toEqual([ten])
+    expect(left([ten], [], { ...ctx, ledger: null })).toEqual([])
+    expect(left([drill], [], { ...ctx, yielded: { [`${THU}|10:00|${DRILL}`]: { occurrence_id: 1, for: 'x' } } })).toEqual([])
+    // The slot moved to 14:00, or changed event, after its session was booked early.
+    expect(left([{ ...ten, start_time: '14:00', end_time: '16:00' }], [item(1, UNLEASHED, 'Open Play Unleashed', [1])], ctx)).toEqual([])
+    expect(left([{ ...ten, event_id: 555 }], [item(1, UNLEASHED, 'Open Play Unleashed', [1])], ctx)).toEqual([])
+  })
+  it('levels off or unreadable: only a session booked early while they were on is left alone', () => {
+    const d = NaiveDateTime.parseDate(THU_MDY)
+    const view = (early: boolean) => ({
+      startedOn: '2026-11-20', booked: new Set([`event:${UNLEASHED}|${THU}|10:00`]),
+      byOccurrence: new Map([[1, { key: `event:${UNLEASHED}`, ymd: THU, start: '10:00', early }]]),
+    })
+    for (const levels of [null, buildLevels(payload({ enabled: false }), loadPolicy())]) {
+      const ctx = { policy: loadPolicy(), levels, seen: {}, yielded: {} as YieldedLedger }
+      expect(dropSettled([ten], [], d, { ...ctx, ledger: view(false) })).toEqual({ patterns: [ten], withheld: [] })
+      expect(dropSettled([ten], [], d, { ...ctx, ledger: null }).patterns).toEqual([ten])
+      expect(dropSettled([{ ...ten, priority: undefined }], [], d, { ...ctx, ledger: view(true) }).patterns).toEqual([])
+    }
+  })
+  it('filler does not put back a session that was taken off', () => {
+    const at = (h: string) => NaiveDateTime.fromYMDHM(THU, h)
+    const other = [item(1, undefined, 'Doubles', [1, 2, 3, 4], '08:00', '15:00'), item(2, undefined, 'Doubles', [1, 2, 3, 4], '17:00', '22:00')]
+    const picks = (withheld?: Array<{ event_id: number; start: NaiveDateTime; end: NaiveDateTime }>) =>
+      recommend(other, THU_MDY, policyWith([]), { popularity: new Map(), withheld }).recommendations.map((x) => x.event_id)
+    const [first] = picks()
+    expect(first).toBeDefined()
+    expect(picks([{ event_id: first, start: at('15:00'), end: at('17:00') }])).not.toContain(first)
   })
 })
 
@@ -128,7 +154,9 @@ interface Setup {
   rows: FixedEvent[]
   calendar: ScheduleItem[]
   levels?: Partial<SessionPriorityPayload> | 'missing'
-  ledger?: string[] // `event:<id>|<ymd>|HH:MM`
+  ledger?: string[] // `event:<id>|<ymd>|HH:MM|<occurrence>`
+  written?: Record<string, { date: string; courts: string }>
+  schedule?: (calendar: ScheduleItem[], read: number) => ScheduleItem[]
   cancel?: (r: { res_id: string; dry_run?: boolean }) => unknown
   yielded?: YieldedLedger
   seen?: SeenLedger
@@ -137,15 +165,16 @@ interface Setup {
 }
 async function sweep(s: Setup) {
   let calendar = [...s.calendar]
+  let reads = 0
   const calls = { booked: [] as Array<{ date: string; court_ids: string[]; event_id: string; start_time: string }>, cancelled: [] as string[], widened: [] as unknown[], posted: [] as unknown[] }
   const saved = { yielded: s.yielded ?? {}, reported: s.reported ?? {} }
   const cr = {
     fixedEvents: async () => s.rows,
-    schedule: async () => calendar,
+    schedule: async () => (s.schedule ? s.schedule(calendar, ++reads) : calendar),
     ...(s.levels === 'missing' ? {} : { sessionPriority: async () => payload(s.levels as Partial<SessionPriorityPayload>) }),
     standingLedger: async () => ({
       ledger_started_on: '2026-11-20',
-      items: (s.ledger ?? []).map((k) => { const [pattern_key, occurrence_date, start_time] = k.split('|'); return { pattern_key, occurrence_date, start_time } }),
+      items: (s.ledger ?? []).map((k) => { const [pattern_key, occurrence_date, start_time, cr_occurrence_id] = k.split('|'); return { pattern_key, occurrence_date, start_time, cr_occurrence_id } }),
     }),
     recordStandingBooking: async () => ({}),
     book: async (r: never) => { calls.booked.push(r); return { success: true, occurrence_id: 5000 + calls.booked.length } },
@@ -164,7 +193,7 @@ async function sweep(s: Setup) {
     policy: policyWith([]),
     logsDir,
     memory: { load: () => s.seen ?? {}, save: () => {} },
-    courtsWritten: { load: () => ({}), save: () => {} },
+    courtsWritten: { load: () => s.written ?? {}, save: () => {} },
     reported: { load: () => saved.reported, save: (l) => { saved.reported = l } },
     yielded: { load: () => saved.yielded, save: (l) => { saved.yielded = { ...l } } },
   }, { fix: true, today: TODAY, ...s.opts })
@@ -244,7 +273,7 @@ describe('the morning sweep with levels on', () => {
     const std = item(42, DRILL, 'Group Drill', [2])
     const blocks = [item(43, undefined, 'Doubles', [3]), item(44, undefined, 'Doubles', [4])]
     robotPlaced(f, std)
-    const base = { calendar: [f, std, ...blocks], ledger: [`event:${DRILL}|${THU}|10:00`] }
+    const base = { calendar: [f, std, ...blocks], ledger: [`event:${DRILL}|${THU}|10:00|42`] }
     const need = (n: number) => ({ ...ten, courts: n, preferred_courts: undefined })
     expect((await sweep({ ...base, rows: [need(1), drill] })).cancelled).toEqual(['41'])
     expect((await sweep({ ...base, rows: [need(2), drill] })).cancelled.sort()).toEqual(['41', '42'])
@@ -270,6 +299,70 @@ describe('the morning sweep with levels on', () => {
       seen: { [`${THU}|10:00|${UNLEASHED}`]: { seen: true, whole: true } },
     })
     expect([narrowed.cancelled, narrowed.widened]).toEqual([[], []])
+  })
+  it('a weekly session is never mistaken for filler when its slot has moved, changed event, or has none', async () => {
+    const booked = item(51, FILLER, 'Co-ed Advanced Open Play', [1, 2, 3, 4])
+    robotPlaced(booked)
+    const committed = slot(90, "Women's Advanced Contract Time", FILLER, '10:00', '12:00')
+    const ledger = [`event:${FILLER}|${THU}|10:00|51`]
+    const cases: Array<[FixedEvent, string[]]> = [
+      [{ ...committed, start_time: '15:00', end_time: '17:00' }, ledger],
+      [{ ...committed, event_id: 777 }, ledger],
+      [{ ...committed, event_id: undefined, level: 'Advanced' }, []],
+    ]
+    for (const [row, l] of cases) expect((await sweep({ rows: [ten, row], calendar: [booked], ledger: l })).cancelled).toEqual([])
+  })
+  it('a weekly session a person made longer keeps its court', async () => {
+    const longer = item(42, DRILL, 'Group Drill', [1, 2, 3, 4], '10:00', '13:00')
+    const base = { rows: [ten, { ...drill, courts: 4 }], ledger: [`event:${DRILL}|${THU}|10:00|42`], written: { 'pattern-gaps|42': { date: THU, courts: '1,2,3,4' } } }
+    expect((await sweep({ ...base, calendar: [longer] })).cancelled).toEqual([])
+    expect((await sweep({ ...base, calendar: [{ ...longer, EndDateTime: `${THU}T12:00:00` }] })).cancelled).toEqual(['42'])
+  })
+  it('takes nothing when the freed court would only go to a committed session', async () => {
+    const one = item(11, FILLER, 'Co-ed Advanced Open Play', [4])
+    robotPlaced(one)
+    const clinic = slot(38, 'Clinic', 0, '10:00', '11:00', { event_id: undefined, kind: 'clinic_slot' })
+    const r = await sweep({ rows: [ten, clinic], calendar: [one, item(21, undefined, 'Doubles', [1, 2, 3])] })
+    expect(r.cancelled).toEqual([])
+    expect(r.at10!.status).toBe('protected_short')
+  })
+  it('a calendar that cannot be re-read after making room fails that one slot, not the run', async () => {
+    robotPlaced(filler)
+    const r = await sweep({ rows: [ten], calendar: [filler], schedule: (c, n) => { if (n === 2) throw new Error('503'); return c } })
+    expect(r.cancelled).toEqual(['11'])
+    expect([r.at10!.status, r.bookedThu]).toEqual(['failed', []])
+    expect(r.booked.map((b) => b.date)).toContain('1/14/2027')
+    expect(r.posted).toHaveLength(1)
+  })
+  it('a cancel whose answer is lost is still remembered as ours, and its court is not booked', async () => {
+    robotPlaced(filler)
+    const r = await sweep({ rows: [ten], calendar: [filler], cancel: (q) => { if (!q.dry_run) throw new Error('timeout'); return { success: true } } })
+    expect(r.bookedThu).toEqual([])
+    expect(Object.keys(r.saved.yielded)).toHaveLength(1)
+    const refused = await sweep({ rows: [ten], calendar: [filler], cancel: (q) => { if (!q.dry_run) throw new Error('POST /cancel -> 409: signed up'); return { success: true } } })
+    expect(refused.saved.yielded).toEqual({})
+  })
+  it('a second slot does not get the courts the first one just got, when the calendar lags', async () => {
+    const early = item(12, FILLER, 'Co-ed Advanced Open Play', [4], '11:00', '13:00')
+    robotPlaced(early)
+    const second = slot(78, 'Second', 900200, '11:00', '13:00', { courts: 2, preferred_courts: [4, 1], priority: 'protected' })
+    const r = await sweep({ rows: [ten, second], calendar: [early] })
+    expect(r.cancelled).toEqual(['12'])
+    expect(r.bookedThu.map((b) => b.court_ids.length)).toEqual([3, 1])
+    expect(new Set(r.bookedThu.flatMap((b) => b.court_ids)).size).toBe(4)
+  })
+  it('a short standard session taken down in this run is not also reported as failed', async () => {
+    const std = item(42, DRILL, 'Group Drill', [1])
+    robotPlaced(std)
+    const r = await sweep({ rows: [{ ...ten, courts: 4 }, { ...drill, courts: 2 }], calendar: [std], ledger: [`event:${DRILL}|${THU}|10:00|42`] })
+    expect(r.cancelled).toEqual(['42'])
+    expect(r.result.gaps.filter((g) => g.date === THU_MDY && g.event_id === DRILL)).toEqual([])
+  })
+  it('a session taken down is not blamed on a person after levels are switched off', async () => {
+    const base = { rows: [drill], calendar: [], ledger: [`event:${DRILL}|${THU}|10:00|42`], yielded: { [`${THU}|10:00|${DRILL}`]: { occurrence_id: 42, for: 'x' } } }
+    for (const levels of ['missing', { enabled: false }] as const) {
+      expect((await sweep({ ...base, levels })).result.gaps.filter((g) => g.date === THU_MDY)).toEqual([])
+    }
   })
   it('never takes a court back today or tomorrow', async () => {
     robotPlaced(filler)

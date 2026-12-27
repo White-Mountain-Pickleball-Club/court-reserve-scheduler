@@ -8,7 +8,7 @@
 import { NaiveDateTime, overlaps, pyRound } from './datetime'
 import { isContractTime, occupiedSlots, type OccupiedSlot } from './availability'
 import { isOnWeek, maxOccurrencesFor, onWeekStatus, type FixedEvent, type Policy } from './policy'
-import { compareSlots, type PriorityLevels } from './priority'
+import { compareSlots, type PriorityLevels, type Withheld } from './priority'
 import { parentEventId, routeEvent, startsAtForbiddenNoon } from './windowRules'
 import { capForCourts, loadParticipantLimits } from './capacity'
 import { loadPopularity, popularityScore, type PopularityScores } from './history'
@@ -48,7 +48,7 @@ export const LEVEL_ORDER = [
   'Advanced',
 ] as const
 
-const LEVEL_TO_EVENT_ID: Record<string, number> = Object.fromEntries(
+export const LEVEL_TO_EVENT_ID: Record<string, number> = Object.fromEntries(
   APPROVED_EVENTS_ORDER.map((e) => [e.level, e.id]),
 )
 
@@ -66,6 +66,8 @@ export interface Recommendation {
   extra_court_ids: number[]
   extra_court_nums: number[]
   max_participants: number
+  /** A weekly slot, not one of the robot's own picks. */
+  standing?: boolean
 }
 
 export interface RecommendationDict {
@@ -78,6 +80,7 @@ export interface RecommendationDict {
   extra_court_ids: number[]
   extra_court_nums: number[]
   max_participants: number
+  standing?: boolean
   date: string
   start_time: string
   end_time: string
@@ -94,6 +97,7 @@ export function toDict(r: Recommendation): RecommendationDict {
     extra_court_ids: r.extra_court_ids,
     extra_court_nums: r.extra_court_nums,
     max_participants: r.max_participants,
+    ...(r.standing ? { standing: true } : {}),
     date: r.start.formatDate(),
     start_time: r.start.formatTime(),
     end_time: r.end.formatTime(),
@@ -206,7 +210,7 @@ export function recommend(
   scheduleItems: ScheduleItem[],
   targetDate: string,
   policy: Policy,
-  opts: { popularity?: PopularityScores; levels?: PriorityLevels } = {},
+  opts: { popularity?: PopularityScores; levels?: PriorityLevels; withheld?: readonly Withheld[] } = {},
 ): { recommendations: Recommendation[]; stats: Stats } {
   const ctx = buildContext(scheduleItems, targetDate, policy, opts)
   applyRuleBasedPasses(ctx)
@@ -217,7 +221,7 @@ function buildContext(
   scheduleItems: ScheduleItem[],
   targetDate: string,
   policy: Policy,
-  opts: { popularity?: PopularityScores; levels?: PriorityLevels } = {},
+  opts: { popularity?: PopularityScores; levels?: PriorityLevels; withheld?: readonly Withheld[] } = {},
 ): RecoContext {
   const td = NaiveDateTime.parseDate(targetDate)
   const dateStr = td.formatYmd()
@@ -452,6 +456,8 @@ function buildContext(
   }
 
   const eventGapOk = (eid: number, ss: NaiveDateTime, se: NaiveDateTime, slot?: FixedEvent): boolean => {
+    // The robot's own picks never stand in for a weekly session that was taken off on purpose.
+    if (!slot && opts.withheld?.some((w) => parentEventId(policy, w.event_id) === eid && overlaps(ss, se, w.start, w.end))) return false
     for (const [us, ue] of eventSessions.get(eid) ?? []) {
       if (slot && exemptPair(eid, slot, us)) continue
       if (!(se.addHours(minGapHours).ms <= us.ms || ue.addHours(minGapHours).ms <= ss.ms)) {
@@ -620,6 +626,7 @@ function buildContext(
     const maxP = capForCourts(limits, courtsAssigned.length, fe.name)
     const override = distinctId !== undefined ? { name: fe.name, level: feLevel } : undefined
     add(eid, primary, feStart, feEnd, extras, maxP, override)
+    if (levels) recommendations[recommendations.length - 1].standing = true
   }
 
   const saturationThreshold =
@@ -751,6 +758,7 @@ export interface RecommendLlmOpts {
   popularity?: PopularityScores
   /** Present only when priority levels are switched on (D-0416). */
   levels?: PriorityLevels
+  withheld?: readonly Withheld[]
   historyPath?: string
   apiKey?: string
   /** Injectable Anthropic-like client for tests. */
@@ -768,7 +776,7 @@ export async function recommendLlm(
   policy: Policy,
   opts: RecommendLlmOpts = {},
 ): Promise<{ recommendations: Recommendation[]; stats: Stats }> {
-  const ctx = buildContext(scheduleItems, targetDate, policy, { popularity: opts.popularity, levels: opts.levels })
+  const ctx = buildContext(scheduleItems, targetDate, policy, { popularity: opts.popularity, levels: opts.levels, withheld: opts.withheld })
 
   try {
     const { callLlmRanker } = await import('./llm/ranker') // local import avoids a static cycle

@@ -10,8 +10,8 @@ import type { ScheduleItem } from './cr/types'
 import { isCancelled, isContractTime } from './availability'
 import { NaiveDateTime } from './datetime'
 import { foldName, isSession, ledgerKey, type SeenLedger } from './jobs/patternGaps'
-import type { FixedEvent, Policy } from './policy'
-import { wasBooked, type StandingLedgerView } from './standingLedger'
+import { isOnWeek, type FixedEvent, type Policy } from './policy'
+import { patternKey, wasBooked, type StandingLedgerView } from './standingLedger'
 import { parentEventId } from './windowRules'
 
 export type Level = 'committed' | 'protected' | 'standard'
@@ -92,7 +92,7 @@ export function compareSlots(levels: PriorityLevels, date: NaiveDateTime): (a: F
 }
 
 /** Sessions this robot took down to make room, so nothing puts them back or blames a person. */
-export type YieldedLedger = Record<string, { occurrence_id: number; for: string }>
+export type YieldedLedger = Record<string, { occurrence_id: number; for: string; end?: string }>
 export interface YieldedMemory {
   load(): YieldedLedger | null
   save(l: YieldedLedger): void
@@ -101,10 +101,20 @@ export interface YieldedMemory {
 export const yieldedKey = (ymd: string, start: string, eventId: number | undefined, name: string): string =>
   `${ymd}|${start}|${eventId ?? foldName(name)}`
 
+/** An event the robot's own picks must leave alone in this window. */
+export interface Withheld {
+  event_id: number
+  start: NaiveDateTime
+  end: NaiveDateTime
+}
+
 /**
  * The daily run and catch-up book from the pattern alone, so without this they would put back a
- * protected session that was booked early and then removed or moved by a person, or a session that
- * gave up its court. Returns the patterns that may still be booked on `date`.
+ * session that was booked early and then removed or moved by a person, or one that gave up its
+ * court. Returns the patterns that may still be booked on `date`, and what filler must not replace.
+ *
+ * Switched off or unreadable, only proof that levels WERE on changes anything: a ledger row booked
+ * further ahead than this run ever books, or a session this robot took down.
  */
 export function dropSettled(
   patterns: readonly FixedEvent[],
@@ -118,36 +128,61 @@ export function dropSettled(
     yielded: YieldedLedger
   },
   log: (m: string) => void = () => {},
-): FixedEvent[] {
+): { patterns: FixedEvent[]; withheld: Withheld[] } {
   const ymd = date.formatYmd()
+  const at = (hm: string): NaiveDateTime => NaiveDateTime.fromYMDHM(ymd, hm)
   const family = (id: number): number => parentEventId(ctx.policy, id)
-  return patterns.filter((raw) => {
-    if (raw.day_of_week !== date.weekdayName()) return true
+  const on = ctx.levels?.enabled ? ctx.levels : null
+  const startOf = (i: ScheduleItem): string => NaiveDateTime.fromISO(i.StartDateTime as string).formatHm()
+  const today = items.filter(
+    (i) => i.StartDateTime && !isCancelled(i) && NaiveDateTime.fromISO(i.StartDateTime).formatYmd() === ymd,
+  )
+  const rows = [...(ctx.ledger?.byOccurrence ?? new Map()).entries()].filter(([, r]) => r.ymd === ymd)
+  const bookedEarly = (i: ScheduleItem): boolean => rows.some(([id, r]) => r.early && id === Number(i.Id))
+  const withheld: Withheld[] = []
+  for (const [key, y] of Object.entries(ctx.yielded)) {
+    const [day, start, event] = key.split('|')
+    if (day !== ymd || !(Number(event) > 0)) continue
+    withheld.push({ event_id: Number(event), start: at(start), end: y.end ? at(y.end) : at(start).addHours(2) })
+  }
+
+  const settled = (raw: FixedEvent): string | null => {
     const p = raw.event_id == null ? raw : { ...raw, event_id: family(raw.event_id) }
-    const level = ctx.levels ? ctx.levels.levelOf(p, date) : isLevel(p.priority) ? p.priority : 'standard'
-    const what = `${p.name} ${ymd} ${p.start_time}`
-    if (level === 'standard') {
-      if (!ctx.yielded[yieldedKey(ymd, p.start_time, p.event_id, p.name)]) return true
-      log(`${what} gave its court to a protected session — not booked again`)
-      return false
+    const level = on ? on.levelOf(p, date) : 'standard'
+    if (level === 'standard' && ctx.yielded[yieldedKey(ymd, p.start_time, p.event_id, p.name)]) {
+      return 'gave its court to a protected session'
     }
-    if (level !== 'protected') return true
-    const onCalendar = items.some(
-      (i) =>
-        i.StartDateTime &&
-        NaiveDateTime.fromISO(i.StartDateTime).ms === NaiveDateTime.fromYMDHM(ymd, p.start_time).ms &&
-        !isCancelled(i) &&
-        isSession(i, p, family),
+    const strict = level === 'protected'
+    const claimed = new Set(
+      patterns.filter((q) => isOnWeek(q, date) && (q.name === p.name || (q.event_id != null && family(q.event_id) === p.event_id))).map((q) => q.start_time),
     )
-    if (onCalendar) return true
-    if (!ctx.ledger) {
-      // Switched off, nothing was booked early, so there is nothing to protect: book as before.
-      if (ctx.levels && !ctx.levels.enabled) return true
-      log(`${what} not booked: the booking record could not be read, so a removal cannot be ruled out`)
-      return false
+    const mine = today.filter((i) => isSession(i, p, family) && (strict || bookedEarly(i)))
+    const here = mine.filter((i) => startOf(i) === p.start_time)
+    if (here.length) {
+      // The recommender blocks a repeat by event, so one booked under the slot's old event is ours to block.
+      return here.some((i) => family(Number(i.EventId)) === p.event_id) ? null : 'is already on the calendar under another event'
     }
-    if (!wasBooked(ctx.ledger, p, ymd) && !wasBooked(ctx.ledger, raw, ymd) && !ctx.seen[ledgerKey(p, date)]?.seen) return true
-    log(`${what} was booked earlier and a person took it off or moved it — left alone`)
+    if (mine.some((i) => !claimed.has(startOf(i)))) return 'is already on the calendar at another time'
+    if (today.some((i) => startOf(i) === p.start_time && isSession(i, p, family))) return null
+    const keys = [patternKey(p), patternKey(raw)]
+    if (rows.some(([, r]) => r.early && keys.includes(r.key) && r.start === p.start_time)) return 'was booked early and a person took it off'
+    if (!ctx.ledger) {
+      if (strict) return 'cannot be checked: the booking record could not be read'
+      // Neither the levels nor the record can be read: only a session already seen there is left alone.
+      return !ctx.levels && p.priority === 'protected' && ctx.seen[ledgerKey(p, date)]?.seen ? 'was seen earlier and is gone' : null
+    }
+    if (strict && (wasBooked(ctx.ledger, p, ymd) || wasBooked(ctx.ledger, raw, ymd) || ctx.seen[ledgerKey(p, date)]?.seen)) {
+      return 'was booked earlier and a person took it off'
+    }
+    return null
+  }
+  const kept = patterns.filter((raw) => {
+    if (raw.day_of_week !== date.weekdayName() || !isOnWeek(raw, date)) return true
+    const why = settled(raw)
+    if (!why) return true
+    log(`${raw.name} ${ymd} ${raw.start_time} not booked: ${why}`)
+    if (raw.event_id != null) withheld.push({ event_id: raw.event_id, start: at(raw.start_time), end: at(raw.end_time) })
     return false
   })
+  return { patterns: kept, withheld }
 }

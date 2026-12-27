@@ -5,20 +5,24 @@
  * way, and only what is proved to be the robot's own can. Anything unproved keeps its court.
  */
 import { existsSync, readFileSync } from 'node:fs'
-import { isCancelled, occupiedSlots, describeConflict, parseCourtNums, readMemberCount } from './availability'
+import { isCancelled, isContractTime, occupiedSlots, describeConflict, parseCourtNums, readMemberCount } from './availability'
 import type { ScheduleItem } from './cr/types'
 import { bookingLogCandidates } from './bookingLog'
+import { matchesPattern } from './jobs/patternGaps'
 import { NaiveDateTime, overlaps, to24h } from './datetime'
-import { COURTS } from './recommender'
+import { COURTS, LEVEL_TO_EVENT_ID } from './recommender'
 import { courtsKey, type CourtsWritten } from './personWins'
 import { isOnWeek, type FixedEvent } from './policy'
 import type { PriorityLevels } from './priority'
+import type { LedgerRow } from './standingLedger'
 
 /** What the robot itself last left on an occurrence. */
 export interface RobotBooking {
   start: string // "HH:MM"
   end?: string
   courts: string // courtsKey
+  /** The daily log says it was a weekly slot, not a pick of the robot's own. */
+  standing?: boolean
 }
 
 /** The robot's own bookings for one date, by occurrence id. An unreadable log proves nothing. */
@@ -34,6 +38,7 @@ export function readRobotBookings(logsDir: string, date: string, written: Courts
         out.set(id, {
           start: to24h(String(r.start_time)),
           end: to24h(String(r.end_time)),
+          standing: r.standing === true,
           courts: courtsKey([Number(r.court_num), ...((r.extra_court_nums as number[]) ?? []).map(Number)]),
         })
       }
@@ -42,11 +47,13 @@ export function readRobotBookings(logsDir: string, date: string, written: Courts
     }
   }
   // The sweep's later write to a session's courts supersedes what the booking log says.
+  const ymd = NaiveDateTime.parseDate(date).formatYmd()
   for (const [key, w] of Object.entries(written)) {
+    if (w.date !== ymd) continue
     const id = Number(/^pattern-gaps\|(\d+)$/.exec(key)?.[1])
     if (!(id > 0)) continue
     const logged = out.get(id)
-    out.set(id, { start: logged?.start ?? '', end: logged?.end, courts: w.courts })
+    out.set(id, { ...logged, start: logged?.start ?? '', courts: w.courts })
   }
   return out
 }
@@ -72,8 +79,8 @@ export interface TakeBackContext {
   patterns: readonly FixedEvent[]
   levels: PriorityLevels
   robot: ReadonlyMap<number, RobotBooking>
-  /** Did the standing-bookings ledger record this slot on this date? */
-  slotBooked: (p: FixedEvent, ymd: string) => boolean
+  /** The standing-bookings ledger by occurrence. Unreadable is null, and then nothing gives way. */
+  ledger: ReadonlyMap<number, LedgerRow> | null
   /** Occurrences a cancel was refused on this run. */
   refused?: ReadonlySet<number>
 }
@@ -103,9 +110,12 @@ export function holdersOf(
       courts,
     }
     const day = NaiveDateTime.parseDate(s.formatDate())
-    h.slot = ctx.patterns.find(
-      (p) => Number(p.event_id) === h.event_id && p.start_time === s.formatHm() && isOnWeek(p, day),
-    )
+    // Loosest match wins: a false match keeps a court, a false miss cancels a weekly session. A row
+    // with no event of its own is booked on its level's general event, so its hour alone matches.
+    const atHour = ctx.patterns.filter((p) => p.kind !== 'clinic_slot' && p.start_time === s.formatHm() && isOnWeek(p, day))
+    h.slot =
+      atHour.find((p) => Number(p.event_id) === h.event_id) ??
+      atHour.find((p) => matchesPattern(item.EventName, p.name) || (p.event_id == null && isFillerEvent(h.event_id)))
     const why = whyItStays(h, item, day, ctx)
     if (why) h.stays = why
     else h.gives = h.slot ? 'standard' : 'filler'
@@ -114,10 +124,14 @@ export function holdersOf(
   return out
 }
 
+/** The only events the robot ever picks for itself. */
+const isFillerEvent = (id: number): boolean => Object.values(LEVEL_TO_EVENT_ID).includes(id)
+
 function whyItStays(h: Holder, item: ScheduleItem, day: NaiveDateTime, ctx: TakeBackContext): string | null {
   if (!(h.event_id > 0)) return 'a court booking'
   const level = h.slot ? ctx.levels.levelOf(h.slot, day) : ctx.levels.eventLevel(h.event_id)
   if (level && level !== 'standard') return level
+  if (isContractTime(h.name)) return 'committed'
   if (!(h.occurrence_id > 0)) return 'just booked'
   const members = readMemberCount(item)
   if (members === null) return 'sign-ups could not be read'
@@ -129,9 +143,16 @@ function whyItStays(h: Holder, item: ScheduleItem, day: NaiveDateTime, ctx: Take
   if ((robot.start && robot.start !== h.start.formatHm()) || (robot.end && robot.end !== h.end.formatHm())) {
     return 'its time was changed by hand'
   }
-  if (h.slot) return ctx.slotBooked(h.slot, day.formatYmd()) ? null : 'not placed by the robot'
-  // Filler is proved by the daily log alone; a bare courts-written entry has no start to check.
-  return robot.start ? null : 'not placed by the robot'
+  if (!ctx.ledger) return 'the booking record could not be read'
+  const row = ctx.ledger.get(h.occurrence_id)
+  if (h.slot) {
+    if (!row || row.ymd !== day.formatYmd() || row.start !== h.start.formatHm()) return 'not placed by the robot'
+    return h.slot.end_time === h.end.formatHm() ? null : 'its time was changed by hand'
+  }
+  // Booked as a weekly session, though no slot matches it now: the slot has moved or changed event.
+  if (row || robot.standing) return 'a weekly session whose slot has changed'
+  // Filler is proved by the daily log; a bare courts-written entry has no start to check.
+  return robot.start && isFillerEvent(h.event_id) ? null : 'not placed by the robot'
 }
 
 export interface TakeBackPlan {
@@ -150,6 +171,8 @@ export function planTakeBack(
   needed: number,
   /** Courts the slot may use, in the order it wants them. */
   courtOrder: readonly number[],
+  /** Fewer courts than this would leave the slot no better off, so nothing is taken. */
+  atLeast = 1,
 ): TakeBackPlan | null {
   const givers = holders.filter((h) => h.gives)
   let best: { plan: TakeBackPlan; cost: number[] } | null = null
@@ -160,7 +183,7 @@ export function planTakeBack(
       (c) => cancel.some((h) => h.courts.includes(c)) && !kept.some((h) => h.courts.includes(c)),
     )
     const courts = freed.slice(0, needed)
-    if (!courts.length) continue
+    if (courts.length < atLeast) continue
     const cost = [
       -courts.length,
       cancel.filter((h) => h.gives === 'standard').length,

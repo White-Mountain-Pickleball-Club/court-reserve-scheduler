@@ -35,7 +35,20 @@ export interface StandingLedgerView {
   /** YYYY-MM-DD, or null while the ledger is empty. */
   startedOn: string | null
   booked: ReadonlySet<string>
+  /** Every recorded booking by its Court Reserve occurrence, so a row whose pattern has since changed is still known. */
+  byOccurrence?: ReadonlyMap<number, LedgerRow>
 }
+
+export interface LedgerRow {
+  key: string
+  ymd: string
+  start: string // "HH:MM"
+  /** Booked further ahead than the daily run ever books: only a protected slot is (daemon D-0416). */
+  early: boolean
+}
+
+const isEarly = (ymd: string, bookedAt?: string | null): boolean =>
+  !!bookedAt && String(bookedAt).slice(0, 10) < NaiveDateTime.parseDate(ymd).addHours(-24 * LEDGER_LEAD_DAYS).formatYmd()
 
 const rowKey = (key: string, ymd: string, start: string): string => `${key}|${ymd}|${hhmm(start)}`
 
@@ -48,7 +61,14 @@ export async function readStandingLedger(
 ): Promise<StandingLedgerView | null> {
   try {
     const data = await cr.standingLedger(fromYmd, toYmd)
+    const byOccurrence = new Map<number, LedgerRow>()
+    for (const r of data.items) {
+      const id = Number(r.cr_occurrence_id)
+      const ymd = String(r.occurrence_date).slice(0, 10)
+      if (id > 0) byOccurrence.set(id, { key: r.pattern_key, ymd, start: hhmm(r.start_time), early: isEarly(ymd, r.booked_at) })
+    }
     return {
+      byOccurrence,
       startedOn: data.ledger_started_on ? String(data.ledger_started_on).slice(0, 10) : null,
       booked: new Set(data.items.map((r) => rowKey(r.pattern_key, String(r.occurrence_date).slice(0, 10), r.start_time))),
     }

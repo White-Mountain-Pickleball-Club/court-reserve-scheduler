@@ -406,7 +406,9 @@ export function scanPatternGaps(
    */
   standing?: { view: StandingLedgerView | null; today: NaiveDateTime },
   /** Priority levels, when they are on (D-0416). After `ordinaryTo` only protected slots are due. */
-  priority?: { levels: PriorityLevels; ordinaryTo: string; yielded: YieldedLedger },
+  priority?: { levels: PriorityLevels; ordinaryTo: string },
+  /** Sessions this robot took down (D-0416). Honoured with levels off too: they were not lost. */
+  yieldedLedger: YieldedLedger = {},
 ): PatternGap[] {
   const out: PatternGap[] = []
   // The first date a session may be booked or widened: never today or tomorrow (#118 rule 4).
@@ -491,8 +493,8 @@ export function scanPatternGaps(
       }
       // This robot took it down for a protected session: not missing, and no person removed it. If
       // the owner has raised it since, it is due again and the records of its first booking are moot.
-      const yielded = hits.length === 0 && !!priority?.yielded[yieldedKey(ymd, p.start_time, p.event_id, p.name)]
-      if (yielded && level === 'standard') continue
+      const yielded = hits.length === 0 && !!yieldedLedger[yieldedKey(ymd, p.start_time, p.event_id, p.name)]
+      if (yielded && (!level || level === 'standard')) continue
       const wants = p.courts ?? 1
       // Courts held across all of them, counted once each.
       const heldCourts = new Set<number>()
@@ -702,7 +704,8 @@ export async function runPatternGaps(
   for (const [k, v] of Object.entries(deps.yielded?.load() ?? {})) if (k.slice(0, 10) >= dates[0].formatYmd()) yielded[k] = v
   const gaps = scanPatternGaps(
     resolved.events, items, dates, undefined, ledger, { view: standingView, today: dates[0] },
-    levels ? { levels, ordinaryTo, yielded } : undefined,
+    levels ? { levels, ordinaryTo } : undefined,
+    yielded,
   )
   if (deps.memory && patternsLive && !baseline) ledger = recordSeen(ledger, resolved.events, items, seenDates)
 
@@ -717,10 +720,12 @@ export async function runPatternGaps(
   }
 
   // A lower session later in this run must not be offered the courts a gap just got.
+  const placements: ScheduleItem[] = []
   const placeInRun = (gap: PatternGap, date: NaiveDateTime, courts: readonly number[]): void => {
     const at = (hm: string): string => `${date.formatYmd()}T${hm}:00`
     const placed = { EventId: gap.event_id, EventName: gap.name, StartDateTime: at(gap.start_time), EndDateTime: at(gap.end_time) }
-    items = [...items, { ...placed, Courts: courts.map((c) => `Court #${c}`).join(', ') }]
+    placements.push({ ...placed, Courts: courts.map((c) => `Court #${c}`).join(', ') })
+    items = [...items, placements[placements.length - 1]]
     byDate.clear()
   }
   const patternOf = (gap: PatternGap, date: NaiveDateTime): FixedEvent =>
@@ -734,7 +739,12 @@ export async function runPatternGaps(
   }
   const takeBack = levels ? new TakeBack(cr, { levels, items: () => items, patterns: resolved.events, ledger: standingView, written, yielded, memory: deps.yielded, logsDir: deps.logsDir, preview, log }) : null
 
+  const taken = new Set<PatternGap>()
   for (const gap of gaps) {
+    if (takeBack?.took(gap)) {
+      taken.add(gap) // gave its courts earlier in this run: already reported there
+      continue
+    }
     const date = NaiveDateTime.parseDate(gap.date)
     const start = NaiveDateTime.fromYMDHM(date.formatYmd(), gap.start_time)
     const end = NaiveDateTime.fromYMDHM(date.formatYmd(), gap.end_time)
@@ -781,14 +791,23 @@ export async function runPatternGaps(
       const needed = gap.wants_courts - gap.has_courts
       free = usable()
       if (free.length < needed) {
-        const took = await takeBack.free(gap, date, start, end, mine, needed + held.any - open().length)
+        const missing = held.any - open().length
+        const took = await takeBack.free(gap, date, start, end, mine, needed + missing, Math.max(1, missing + 1))
         if (took.length) {
           gap.took_back = took.map((h) => `${h.start.formatTime()} ${h.name} on ${h.courts.map((c) => `#${c}`).join(', ')}`)
           if (preview) items = items.filter((i) => !took.some((h) => h.occurrence_id === Number(i.Id)))
           else {
             // Only the calendar says a court is free, never the cancel's own reply.
-            rawItems = await cr.schedule(dates[0].formatDate(), lastSeen)
-            items = byFamily(rawItems)
+            try {
+              rawItems = await cr.schedule(dates[0].formatDate(), lastSeen)
+            } catch (e) {
+              gap.status = 'failed'
+              gap.error = `made room, then could not re-read the calendar (${e instanceof Error ? e.message : String(e)}); the next run books it`
+              log(`FAILED ${gap.date} ${gap.start_time} ${gap.name}: ${gap.error}`)
+              continue
+            }
+            // What this run booked may not be on the calendar's answer yet.
+            items = [...byFamily(rawItems), ...placements]
           }
           byDate.clear()
           free = usable()
@@ -964,6 +983,7 @@ export async function runPatternGaps(
   const nextReported: ReportedLedger = {}
   for (const [k, v] of Object.entries(reported)) if (k.slice(0, 10) >= firstDay) nextReported[k] = v
   const shown = gaps.filter((g) => {
+    if (taken.has(g)) return false
     // A protected session still short of courts is shown again only when what holds them changes.
     const short = g.level === 'protected' && !!g.held_by?.length
     if (g.status !== 'removed' && g.status !== 'made_way' && !short) return true
@@ -996,6 +1016,7 @@ export async function runPatternGaps(
 /** The acting half of a take-back: plan, check every session live, then cancel. */
 class TakeBack {
   private readonly refused = new Set<number>()
+  private readonly tookKeys = new Set<string>()
   constructor(
     private readonly cr: CourtReserveClient,
     private readonly d: {
@@ -1018,20 +1039,23 @@ class TakeBack {
       patterns: this.d.patterns,
       levels: this.d.levels,
       robot: logsDir ? readRobotBookings(logsDir, date.formatDate(), this.d.written) : new Map(),
-      slotBooked: (p, ymd) => !!ledger && wasBooked(ledger, p, ymd),
+      ledger: ledger?.byOccurrence ?? null,
       refused: this.refused,
     }
     return holdersOf(this.d.items(), start, end, ctx)
   }
 
   /** Returns the sessions actually taken down (in a preview, the ones that would be). */
-  async free(gap: PatternGap, date: NaiveDateTime, start: NaiveDateTime, end: NaiveDateTime, courts: readonly number[], needed: number): Promise<Holder[]> {
+  async free(gap: PatternGap, date: NaiveDateTime, start: NaiveDateTime, end: NaiveDateTime, courts: readonly number[], needed: number, atLeast: number): Promise<Holder[]> {
     const { memory, yielded, preview, log } = this.d
     if (!memory) return [] // a session taken down and not remembered would be put straight back
     for (;;) {
-      const plan = planTakeBack(this.holders(start, end, date), needed, courts)
+      const plan = planTakeBack(this.holders(start, end, date), needed, courts, atLeast)
       if (!plan) return []
-      if (preview) return plan.cancel
+      if (preview) {
+        for (const h of plan.cancel) this.tookKeys.add(this.keyOf(h))
+        return plan.cancel
+      }
       const why = `${gap.name} ${gap.date} ${gap.start_time} is protected and was short of courts`
       // Every session is checked live before ANY is cancelled, so one refusal costs nothing.
       const blocked = await this.firstRefusal(plan.cancel, why)
@@ -1041,12 +1065,22 @@ class TakeBack {
       }
       const done: Holder[] = []
       for (const h of plan.cancel) {
-        if (!(await this.cancel(h, why, false))) {
-          this.refused.add(h.occurrence_id)
+        // Remembered BEFORE the cancel: one that lands but whose answer is lost was still ours.
+        const key = this.keyOf(h)
+        const before = yielded[key]
+        yielded[key] = { occurrence_id: h.occurrence_id, for: why, end: h.end.formatHm() }
+        memory.save(yielded)
+        const outcome = await this.cancel(h, why, false)
+        this.refused.add(h.occurrence_id)
+        if (outcome !== 'done') {
+          if (outcome === 'refused') {
+            if (before) yielded[key] = before
+            else delete yielded[key]
+            memory.save(yielded)
+          }
           break
         }
-        yielded[yieldedKey(date.formatYmd(), h.start.formatHm(), h.event_id, h.name)] = { occurrence_id: h.occurrence_id, for: why }
-        memory.save(yielded)
+        this.tookKeys.add(key)
         done.push(h)
         log(`TOOK BACK ${h.courts.map((c) => `#${c}`).join(', ')} from ${h.name} ${gap.date} ${h.start.formatHm()} (nobody signed up): ${why}`)
       }
@@ -1054,13 +1088,24 @@ class TakeBack {
     }
   }
 
+  private keyOf(h: Holder): string {
+    const ymd = h.start.formatYmd()
+    return h.slot ? yieldedKey(ymd, h.slot.start_time, h.slot.event_id, h.slot.name) : yieldedKey(ymd, h.start.formatHm(), h.event_id, h.name)
+  }
+
+  /** Did this run take this session down? */
+  took(gap: PatternGap): boolean {
+    return this.tookKeys.has(yieldedKey(NaiveDateTime.parseDate(gap.date).formatYmd(), gap.start_time, gap.event_id, gap.name))
+  }
+
   private async firstRefusal(list: readonly Holder[], why: string): Promise<Holder | null> {
-    for (const h of list) if (!(await this.cancel(h, why, true))) return h
+    for (const h of list) if ((await this.cancel(h, why, true)) !== 'done') return h
     return null
   }
 
   /** The service re-reads sign-ups live and refuses on any, or on a count it cannot read. */
-  private async cancel(h: Holder, why: string, dryRun: boolean): Promise<boolean> {
+  private async cancel(h: Holder, why: string, dryRun: boolean): Promise<'done' | 'refused' | 'unknown'> {
+    let outcome: 'refused' | 'unknown' = 'unknown'
     try {
       const res = (await this.cr.cancel({
         res_id: String(h.occurrence_id),
@@ -1069,12 +1114,14 @@ class TakeBack {
         dry_run: dryRun,
         reason: why,
       })) as { success?: boolean; error?: string }
-      if (res?.success === true) return true
+      if (res?.success === true) return 'done'
+      if (res?.success === false) outcome = 'refused'
       this.d.log(`left ${h.name} ${h.start.formatDate()} ${h.start.formatHm()} alone: ${res?.error ?? 'Court Reserve did not confirm'}`)
     } catch (e) {
+      if (/-> 4\d\d\b/.test(String(e))) outcome = 'refused'
       this.d.log(`left ${h.name} ${h.start.formatDate()} ${h.start.formatHm()} alone: ${e instanceof Error ? e.message : String(e)}`)
     }
-    return false
+    return outcome
   }
 }
 

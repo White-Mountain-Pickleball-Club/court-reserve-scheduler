@@ -222,22 +222,23 @@ export async function runScheduler(
   // Priority levels (daemon D-0416). Off or unreadable, the recommender is called as it always was.
   const levels = await (deps.loadLevels ?? (() => loadLevels(deps.cr, deps.policy, log)))()
   const target = NaiveDateTime.parseDate(targetDate)
-  const couldBeSettled = levels?.enabled || patternEvents.some((p) => p.priority === 'protected')
-  if (couldBeSettled) {
-    patternEvents = dropSettled(patternEvents, items, target, {
-      policy,
-      levels,
-      ledger: await readStandingLedger(deps.cr, target.formatYmd(), target.formatYmd(), log),
-      seen: fileSeenMemory(deps.stateDir, log).load() ?? {},
-      yielded: fileYieldedMemory(deps.stateDir, log).load() ?? {},
-    }, log)
+  // Asked even when they are off: a session booked early while they were on must not come back.
+  const { patterns, withheld } = dropSettled(patternEvents, items, target, {
+    policy,
+    levels,
+    ledger: await readStandingLedger(deps.cr, target.formatYmd(), target.formatYmd(), log),
+    seen: fileSeenMemory(deps.stateDir, log).load() ?? {},
+    yielded: fileYieldedMemory(deps.stateDir, log).load() ?? {},
+  }, log)
+  if (patterns.length !== patternEvents.length) {
+    patternEvents = patterns
     policy.fixed_events = { ...policy.fixed_events, events: patternEvents }
   }
   const on = levels?.enabled ? levels : undefined
 
   const { recommendations, stats } = useLlm
-    ? await recommendLlm(items, targetDate, policy, { historyPath: deps.historyPath, levels: on })
-    : recommend(items, targetDate, policy, { levels: on })
+    ? await recommendLlm(items, targetDate, policy, { historyPath: deps.historyPath, levels: on, withheld })
+    : recommend(items, targetDate, policy, { levels: on, withheld })
   log(`Generated ${recommendations.length} recommendation(s) [source=${stats.rec_source}]`)
 
   // A fixed event is policy-mandated, so one that did not book is never dropped
