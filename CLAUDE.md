@@ -133,6 +133,27 @@ booking paths record what they book in `courtreserve.standing_bookings_ledger` (
 unreadable = `ledger_down` (books nothing absent). Dates inside `ledger_started_on` + 14 days read
 absent as `removed`. `removed`/`made_way` are shown once (`state/pattern-gaps-reported.json`).
 
+## Priority levels (daemon D-0416) — off until the owner turns them on
+
+Four levels, booked in this order: committed, protected, standard, filler (the robot's own picks, never
+stored). `ts/src/priority.ts` resolves a slot's level on a date: this week, the slot, its event, the
+default. The switch, the lead and the event and week levels come from `courtreserve-api GET
+/session-priority`; off, absent or unreadable, every job books as if this section did not exist.
+
+With levels on:
+- `recommender.ts` Pass 0 sorts by level, then the owner's order. The 2-hour same-event gap does not
+  apply between a protected slot and a *different* standing slot of its event; the same start still blocks.
+- `pattern-gaps` books a protected slot `lead_days` out, leaving the courts a committed slot needs.
+- Short of courts, it takes them from sessions `ts/src/takeBack.ts` can PROVE are the robot's own, empty
+  and lower: filler (this machine's `booking_log_*.json`), then standard. Unproved means untouchable.
+  Every session in the plan passes `/cancel`'s live sign-up check before any is cancelled.
+- What it took down is kept in `state/yielded.json` and never rebooked. Deleting that file can put
+  those sessions back.
+- Still short is `protected_short`: reported once per set of holders, never `made_way`.
+- The 8:00 run and catch-up skip a protected slot the ledger shows was booked and is now gone.
+
+`cli.ts pattern-gaps --preview` prints what a run with levels on would do and writes nothing.
+
 ## The Morning Crew window (#158)
 
 The window (Mon–Thu 08:00 up to 12:00 today) is **not** `policy.json`'s number any more: it is the

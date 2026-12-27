@@ -69,7 +69,7 @@
     {
       "name": "standing_session_gap_fix",
       "does": "Books or widens whatever is missing from the standing weekly sessions in the next two weeks.",
-      "invoke": { "kind": "command", "command": "npx tsx src/cli.ts pattern-gaps --fix", "host": "cos_host", "note": "The writing half of the gap report. It raises an alarm for whatever it could not fix." },
+      "invoke": { "kind": "command", "command": "npx tsx src/cli.ts pattern-gaps --fix", "host": "cos_host", "note": "The writing half of the gap report. It raises an alarm for whatever it could not fix. With priority levels on it may also cancel an empty lower session to give a protected one its courts." },
       "input": { "type": "object", "properties": {}, "required": [], "additionalProperties": false },
       "auth": { "kind": "local", "env": null, "header": null },
       "effect": "write",

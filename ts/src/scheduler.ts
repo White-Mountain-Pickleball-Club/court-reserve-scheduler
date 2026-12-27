@@ -12,8 +12,9 @@ import { dirname, resolve } from 'node:path'
 import type { CourtReserveClient } from './cr/client'
 import { isOnWeek, type Policy } from './policy'
 import { NaiveDateTime } from './datetime'
-import { clockToAmPm } from './jobs/patternGaps'
-import { recordStandingBooking } from './standingLedger'
+import { clockToAmPm, fileSeenMemory, fileYieldedMemory } from './jobs/patternGaps'
+import { readStandingLedger, recordStandingBooking } from './standingLedger'
+import { dropSettled, loadLevels, type PriorityLevels } from './priority'
 import { recommendLlm, recommend, toDict, type Recommendation, type Stats } from './recommender'
 import {
   sendRecommendations,
@@ -44,6 +45,8 @@ export interface SchedulerDeps {
   resolveFixedEvents?: () => Promise<FixedEventsResult>
   /** Overridable for tests — defaults to resolveMorningCrewWindow(deps.cr, deps.policy). */
   resolveMorningCrewWindow?: () => Promise<MembershipRulesResult>
+  /** Overridable for tests — defaults to loadLevels(deps.cr, deps.policy). Null: unreadable. */
+  loadLevels?: () => Promise<PriorityLevels | null>
 }
 
 export interface SchedulerResult {
@@ -159,7 +162,7 @@ export async function runScheduler(
   // prices, so a booking run refuses the series that straddle it rather than book from the guess.
   const windowGuessed = bookingRun && windowResult.source === 'seed'
   const mixedNames = new Set(mixedMorningCrewSeries(windowPolicy, fixedResult.events))
-  const patternEvents = patternUnverified
+  let patternEvents = patternUnverified
     ? []
     : windowGuessed
       ? fixedResult.events.filter((e) => !mixedNames.has(e.name))
@@ -216,9 +219,25 @@ export async function runScheduler(
     throw e
   }
 
+  // Priority levels (daemon D-0416). Off or unreadable, the recommender is called as it always was.
+  const levels = await (deps.loadLevels ?? (() => loadLevels(deps.cr, deps.policy, log)))()
+  const target = NaiveDateTime.parseDate(targetDate)
+  const couldBeSettled = levels?.enabled || patternEvents.some((p) => p.priority === 'protected')
+  if (couldBeSettled) {
+    patternEvents = dropSettled(patternEvents, items, target, {
+      policy,
+      levels,
+      ledger: await readStandingLedger(deps.cr, target.formatYmd(), target.formatYmd(), log),
+      seen: fileSeenMemory(deps.stateDir, log).load() ?? {},
+      yielded: fileYieldedMemory(deps.stateDir, log).load() ?? {},
+    }, log)
+    policy.fixed_events = { ...policy.fixed_events, events: patternEvents }
+  }
+  const on = levels?.enabled ? levels : undefined
+
   const { recommendations, stats } = useLlm
-    ? await recommendLlm(items, targetDate, policy, { historyPath: deps.historyPath })
-    : recommend(items, targetDate, policy)
+    ? await recommendLlm(items, targetDate, policy, { historyPath: deps.historyPath, levels: on })
+    : recommend(items, targetDate, policy, { levels: on })
   log(`Generated ${recommendations.length} recommendation(s) [source=${stats.rec_source}]`)
 
   // A fixed event is policy-mandated, so one that did not book is never dropped
@@ -262,7 +281,6 @@ export async function runScheduler(
     // Remember every STANDING session this run put on the calendar, so the 8:45 sweep can tell a
     // session a person deleted from one nobody ever booked (#118). Only a live pattern books a
     // standing slot (patternEvents is empty otherwise), so only a live pattern is recorded.
-    const target = NaiveDateTime.parseDate(targetDate)
     for (const r of results) {
       if (!r.success) continue
       const rec = r.recommendation

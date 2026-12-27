@@ -67,7 +67,7 @@ import { CourtReserveClient } from '../cr/client'
 import type { ScheduleItem } from '../cr/types'
 import { DiscordRest } from '../discord/rest'
 import { sendPatternGapReport } from '../discord/notify'
-import { NaiveDateTime } from '../datetime'
+import { NaiveDateTime, overlaps } from '../datetime'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fixedEventsStateDir, resolveFixedEvents } from '../fixedEvents'
@@ -92,6 +92,8 @@ import {
   wasBooked,
   type StandingLedgerView,
 } from '../standingLedger'
+import { compareSlots, loadLevels, yieldedKey, type Level, type PriorityLevels, type YieldedLedger, type YieldedMemory } from '../priority'
+import { describeHolders, holdersOf, planTakeBack, readRobotBookings, type Holder, type TakeBackContext } from '../takeBack'
 
 export type GapStatus =
   | 'ok'
@@ -131,6 +133,11 @@ export type GapStatus =
    * them (daemon D-0354 rule 3). Left as it is, one log line, never alarmed.
    */
   | 'courts_changed'
+  /**
+   * A protected session that could not get all its courts, even from empty lower sessions
+   * (D-0416). Shown once per date and set of holders, never filed as made way.
+   */
+  | 'protected_short'
 
 export interface PatternGap {
   date: string // M/D/YYYY
@@ -153,6 +160,10 @@ export interface PatternGap {
   held_by?: string[]
   /** `removed` only: true when no ledger row exists and the date predates the ledger. */
   before_ledger?: boolean
+  /** Priority levels on (D-0416): this session's level on this date. */
+  level?: Level
+  /** Empty sessions taken down to give this one its courts (or, in a preview, that would be). */
+  took_back?: string[]
 }
 
 export interface PatternGapsResult {
@@ -164,6 +175,8 @@ export interface PatternGapsResult {
   patternsLive: boolean
   patternsSource: 'live' | 'cache' | 'seed'
   patternsAlert?: string
+  /** The club has priority levels set, and this run could not read them. */
+  levelsAlert?: string
   daysScanned: number
 }
 
@@ -338,6 +351,11 @@ export function fileCourtsWrittenMemory(dir: string = fixedEventsStateDir(), log
   return fileLedgerMemory<CourtsWritten>('courts-written.json', dir, log)
 }
 
+/** Sessions this sweep took down to make room for a protected one (D-0416). */
+export function fileYieldedMemory(dir: string = fixedEventsStateDir(), log: (m: string) => void = () => {}): YieldedMemory {
+  return fileLedgerMemory<YieldedLedger>('yielded.json', dir, log)
+}
+
 /** The pattern-gap memory. */
 export function fileSeenMemory(dir: string = fixedEventsStateDir(), log: (m: string) => void = () => {}): SeenMemory {
   return fileLedgerMemory<SeenLedger>('pattern-gaps-seen.json', dir, log)
@@ -387,6 +405,8 @@ export function scanPatternGaps(
    * removed / too-soon rules — only a unit test of the older rules runs without it.
    */
   standing?: { view: StandingLedgerView | null; today: NaiveDateTime },
+  /** Priority levels, when they are on (D-0416). After `ordinaryTo` only protected slots are due. */
+  priority?: { levels: PriorityLevels; ordinaryTo: string; yielded: YieldedLedger },
 ): PatternGap[] {
   const out: PatternGap[] = []
   // The first date a session may be booked or widened: never today or tomorrow (#118 rule 4).
@@ -415,6 +435,8 @@ export function scanPatternGaps(
       // no heartbeat) and Ron asked for it to stop, 2026-11-12. Keyed on the row's own kind,
       // never its name; an ordinary row with no event is still the alarm it always was.
       if (p.kind === 'clinic_slot') continue
+      const level = priority?.levels.levelOf(p, date)
+      if (priority && level !== 'protected' && ymd > priority.ordinaryTo) continue
       // EVERY occurrence at this hour, not the first one the feed happens to list.
       // Taking only the first made the outcome depend on CR's ordering: with a
       // healthy two-court instance AND a one-court duplicate at one hour, matching
@@ -467,6 +489,10 @@ export function scanPatternGaps(
         )
         if (movedTo) continue
       }
+      // This robot took it down for a protected session: not missing, and no person removed it. If
+      // the owner has raised it since, it is due again and the records of its first booking are moot.
+      const yielded = hits.length === 0 && !!priority?.yielded[yieldedKey(ymd, p.start_time, p.event_id, p.name)]
+      if (yielded && level === 'standard') continue
       const wants = p.courts ?? 1
       // Courts held across all of them, counted once each.
       const heldCourts = new Set<number>()
@@ -481,7 +507,7 @@ export function scanPatternGaps(
       // nothing on a date the ledger cannot vouch for, so that reads as removed too.
       let ledgerStatus: GapStatus | undefined
       let beforeLedgerDate = false
-      if (standing && hits.length === 0) {
+      if (standing && hits.length === 0 && !yielded) {
         if (!standing.view) ledgerStatus = 'ledger_down'
         else if (wasBooked(standing.view, p, ymd)) ledgerStatus = 'removed'
         else if (beforeLedger(standing.view, ymd, p.created_at)) {
@@ -497,7 +523,7 @@ export function scanPatternGaps(
       // run SAW this session here (or saw it on all its courts). A duplicate is not covered:
       // two copies at one hour is still reported.
       const known = ledger[ledgerKey(p, date)]
-      if (!ledgerStatus && hits.length === 0 && known?.seen) continue
+      if (!ledgerStatus && hits.length === 0 && known?.seen && !yielded) continue
       if (hits.length === 1 && has > 0 && known?.whole) continue
       out.push({
         date: date.formatDate(),
@@ -513,6 +539,7 @@ export function scanPatternGaps(
         // fate — except a duplicate, which is decided here because nothing may act on it.
         status: ledgerStatus ?? (hits.length > 1 ? 'duplicate' : p.event_id ? 'no_court' : 'no_event'),
         ...(beforeLedgerDate ? { before_ledger: true } : {}),
+        ...(level ? { level } : {}),
       })
     }
   }
@@ -538,6 +565,10 @@ export interface PatternGapsDeps {
    * then silent (#118). A report-only run reads it and never writes it.
    */
   reported?: ReportedMemory
+  /** Sessions taken down to make room (D-0416). Without it nothing is ever taken back. */
+  yielded?: YieldedMemory
+  /** Where the daily run's `booking_log_*.json` are: the proof of what the robot placed itself. */
+  logsDir?: string
 }
 
 /** Keyed `<ledgerKey>|<status>`, so the date prefix lets a stale entry be dropped. */
@@ -553,6 +584,41 @@ export interface PatternGapsOptions {
   fix?: boolean
   horizonDays?: number
   today?: NaiveDateTime
+  /**
+   * Show what a `fix` run would do with priority levels on, whatever the switch says. Reads only:
+   * nothing is booked, cancelled, posted or remembered. Overrides `fix`.
+   */
+  preview?: boolean
+}
+
+/** Courts a committed slot still needs in `[start, end)` on this date, so a protected one leaves them. */
+function heldForCommitted(
+  patterns: readonly FixedEvent[],
+  items: readonly ScheduleItem[],
+  date: NaiveDateTime,
+  start: NaiveDateTime,
+  end: NaiveDateTime,
+  levels: PriorityLevels,
+  ledger: StandingLedgerView | null,
+): { pinned: Set<number>; any: number } {
+  const ymd = date.formatYmd()
+  const sameDay = items.filter((i) => i.StartDateTime && NaiveDateTime.fromISO(i.StartDateTime).formatYmd() === ymd)
+  const pinned = new Set<number>()
+  let any = 0
+  for (const p of patterns) {
+    if (!isOnWeek(p, date) || levels.levelOf(p, date) !== 'committed') continue
+    if (!overlaps(start, end, NaiveDateTime.fromYMDHM(ymd, p.start_time), NaiveDateTime.fromYMDHM(ymd, p.end_time))) continue
+    // Already placed, or taken off by a person: either way it needs no court kept for it.
+    const placed = sameDay.some((i) =>
+      p.kind === 'clinic_slot'
+        ? NaiveDateTime.fromISO(i.StartDateTime as string).formatHm() === p.start_time && /clinic/i.test(i.EventName ?? '')
+        : isSession(i, p),
+    )
+    if (placed || (ledger && wasBooked(ledger, p, ymd))) continue
+    if (p.preferred_courts?.length) for (const c of p.preferred_courts) pinned.add(c)
+    else any += p.courts ?? 1
+  }
+  return { pinned, any }
 }
 
 export async function runPatternGaps(
@@ -563,7 +629,8 @@ export async function runPatternGaps(
   const log = deps.log ?? (() => {})
   const horizon = opts.horizonDays ?? 14
   const today = opts.today ?? NaiveDateTime.parseDate(new Date().toLocaleDateString('en-US'))
-  const dates = horizonDates(today, horizon)
+  const preview = opts.preview === true
+  const fix = opts.fix === true && !preview
   // The court→capacity table (Ron, 2026-11-13). Read once per run so a widening and
   // a fresh booking in the same sweep cannot disagree about what a pair of courts holds.
   const limits = loadParticipantLimits(deps.policy)
@@ -588,7 +655,7 @@ export async function runPatternGaps(
   const byFamily = (list: readonly ScheduleItem[]): ScheduleItem[] =>
     list.map((i) =>
       i.EventId != null && family(Number(i.EventId)) !== Number(i.EventId)
-        ? { ...i, EventId: family(Number(i.EventId)) }
+        ? { ...i, EventId: family(Number(i.EventId)), RawEventId: Number(i.EventId) }
         : i,
     )
   if (!patternsLive) {
@@ -599,12 +666,21 @@ export async function runPatternGaps(
   // day before this job's horizon reaches it; without the extra day a session booked at 8:00
   // and deleted or narrowed by hand before the next morning's sweep would never have been
   // seen, and would be put back once.
+  // Priority levels (D-0416). Off or unreadable, `levels` stays null and nothing below changes.
+  const readLevels = await loadLevels(cr, deps.policy, log)
+  const levels = readLevels && (readLevels.enabled || preview) ? readLevels : null
+  const levelsAlert =
+    !readLevels && resolved.events.some((p) => p.priority != null)
+      ? 'priority levels could not be read, so this run booked without them'
+      : undefined
+  const ordinaryTo = today.addHours(24 * (horizon - 1)).formatYmd()
+  const dates = horizonDates(today, levels ? Math.max(horizon, levels.leadDays + 1) : horizon)
   const seenDates = [...dates, dates[dates.length - 1].addHours(24)]
   const lastSeen = seenDates[seenDates.length - 1].formatDate()
 
   // One fetch for the whole horizon: 14 single-day calls would be 14 chances to half-fail.
-  const rawItems = await cr.schedule(dates[0].formatDate(), lastSeen)
-  const items = byFamily(rawItems)
+  let rawItems = await cr.schedule(dates[0].formatDate(), lastSeen)
+  let items = byFamily(rawItems)
   // Memory is only trusted alongside a live pattern set: a cached or seeded set could mark
   // a retired session's hole as "seen", and nothing is booked on such a run anyway.
   const prior = deps.memory?.load() ?? null
@@ -620,7 +696,12 @@ export async function runPatternGaps(
   // The booking ledger (#118): what the robot itself put on the calendar. Unreadable is null —
   // the scan then books nothing absent, because absent cannot be told from deleted.
   const standingView = await readStandingLedger(cr, dates[0].formatYmd(), seenDates[seenDates.length - 1].formatYmd(), log)
-  const gaps = scanPatternGaps(resolved.events, items, dates, undefined, ledger, { view: standingView, today: dates[0] })
+  const yielded: YieldedLedger = {}
+  for (const [k, v] of Object.entries(deps.yielded?.load() ?? {})) if (k.slice(0, 10) >= dates[0].formatYmd()) yielded[k] = v
+  const gaps = scanPatternGaps(
+    resolved.events, items, dates, undefined, ledger, { view: standingView, today: dates[0] },
+    levels ? { levels, ordinaryTo, yielded } : undefined,
+  )
   if (deps.memory && patternsLive && !baseline) ledger = recordSeen(ledger, resolved.events, items, seenDates)
 
   const written: CourtsWritten = deps.courtsWritten?.load() ?? {}
@@ -633,14 +714,31 @@ export async function runPatternGaps(
     return byDate.get(key)!
   }
 
+  // A lower session later in this run must not be offered the courts a gap just got.
+  const placeInRun = (gap: PatternGap, date: NaiveDateTime, courts: readonly number[]): void => {
+    const at = (hm: string): string => `${date.formatYmd()}T${hm}:00`
+    const placed = { EventId: gap.event_id, EventName: gap.name, StartDateTime: at(gap.start_time), EndDateTime: at(gap.end_time) }
+    items = [...items, { ...placed, Courts: courts.map((c) => `Court #${c}`).join(', ') }]
+    byDate.clear()
+  }
+  const patternOf = (gap: PatternGap, date: NaiveDateTime): FixedEvent =>
+    resolved.events.find((p) => p.name === gap.name && isOnWeek(p, date) && p.start_time === gap.start_time)!
+  if (levels) {
+    const order = new Map(gaps.map((g, i) => [g, i]))
+    gaps.sort((a, b) => {
+      const [da, db] = [NaiveDateTime.parseDate(a.date), NaiveDateTime.parseDate(b.date)]
+      return da.ms - db.ms || compareSlots(levels, da)(patternOf(a, da), patternOf(b, db)) || order.get(a)! - order.get(b)!
+    })
+  }
+  const takeBack = levels ? new TakeBack(cr, { levels, items: () => items, patterns: resolved.events, ledger: standingView, written, yielded, memory: deps.yielded, logsDir: deps.logsDir, preview, log }) : null
+
   for (const gap of gaps) {
     const date = NaiveDateTime.parseDate(gap.date)
     const start = NaiveDateTime.fromYMDHM(date.formatYmd(), gap.start_time)
     const end = NaiveDateTime.fromYMDHM(date.formatYmd(), gap.end_time)
-    const pattern = resolved.events.find(
-      (p) => p.name === gap.name && isOnWeek(p, date) && p.start_time === gap.start_time,
-    )!
-    const free = freeCourts(occupiedOn(date), courtOrder, start, end)
+    const pattern = patternOf(gap, date)
+    let free = freeCourts(occupiedOn(date), courtOrder, start, end)
+    const isProtected = gap.level === 'protected'
 
     // A contract is a commitment to a paying group: it is never "made way" for something else,
     // and when it cannot get its courts the alarm names whoever holds them (#163).
@@ -659,8 +757,53 @@ export async function runPatternGaps(
     ) {
       continue
     }
+    if (levels && takeBack && isProtected && gap.event_id && gap.status === 'no_court' && patternsLive && (fix || preview)) {
+      const live = items.find(
+        (i) =>
+          i.StartDateTime && NaiveDateTime.fromISO(i.StartDateTime).ms === start.ms && !isCancelled(i) && isSession(i, pattern),
+      )
+      const changed = live?.Id
+        ? personChangedCourts(written, 'pattern-gaps', live.Id, parseCourtNums(live.Courts ?? ''))
+        : null
+      if (changed) {
+        gap.status = 'courts_changed'
+        log(personWinsLine('pattern-gaps', `${gap.date} ${gap.start_time} ${gap.name}`, changed))
+        continue
+      }
+      // Its own courts first, then any other, less what a committed session still needs.
+      const held = heldForCommitted(resolved.events, items, date, start, end, levels, standingView)
+      const pref = pattern.preferred_courts ?? []
+      const mine = [...pref, ...courtOrder.filter((c) => !pref.includes(c))].filter((c) => !held.pinned.has(c))
+      const open = (): number[] => mine.filter((c) => conflictsFor(occupiedOn(date), [c], start, end).length === 0)
+      const usable = (): number[] => open().slice(0, Math.max(0, open().length - held.any))
+      const needed = gap.wants_courts - gap.has_courts
+      free = usable()
+      if (free.length < needed) {
+        const took = await takeBack.free(gap, date, start, end, mine, needed + held.any - open().length)
+        if (took.length) {
+          gap.took_back = took.map((h) => `${h.start.formatTime()} ${h.name} on ${h.courts.map((c) => `#${c}`).join(', ')}`)
+          if (preview) items = items.filter((i) => !took.some((h) => h.occurrence_id === Number(i.Id)))
+          else {
+            // Only the calendar says a court is free, never the cancel's own reply.
+            rawItems = await cr.schedule(dates[0].formatDate(), lastSeen)
+            items = byFamily(rawItems)
+          }
+          byDate.clear()
+          free = usable()
+        }
+      }
+      if (free.length < needed) {
+        const blocked = mine.filter((c) => !free.includes(c) && !parseCourtNums(live?.Courts ?? '').includes(c))
+        gap.held_by = describeHolders(items, takeBack.holders(start, end, date), date.formatYmd(), blocked)
+        if (!free.length) {
+          gap.status = 'protected_short'
+          log(`SHORT ${gap.date} ${gap.start_time} ${gap.name}: has ${gap.has_courts} of ${gap.wants_courts}, held by ${gap.held_by.join('; ')}`)
+          continue
+        }
+      }
+    }
     // Never booked and every court at that hour is held by another event: Ron made way for it.
-    if (!isContract && gap.has_courts === 0 && gap.status === 'no_court' && gap.event_id && free.length === 0) {
+    if (!isContract && !isProtected && gap.has_courts === 0 && gap.status === 'no_court' && gap.event_id && free.length === 0) {
       gap.status = 'made_way'
       continue
     }
@@ -676,7 +819,14 @@ export async function runPatternGaps(
       )
       continue
     }
-    if (!opts.fix || !patternsLive) {
+    if (preview && patternsLive && free.length) {
+      const got = free.slice(0, gap.wants_courts - gap.has_courts)
+      gap.status = gap.has_courts === 0 ? 'booked' : 'widened'
+      gap.courts = got
+      placeInRun(gap, date, got)
+      continue
+    }
+    if (!fix || !patternsLive) {
       if (free.length) gap.status = 'no_court' // reported, not acted on
       continue
     }
@@ -769,6 +919,14 @@ export async function runPatternGaps(
       }
       gap.courts = take
       gap.max_people = cap || undefined
+      if (levels) {
+        placeInRun(gap, date, take)
+        const key = yieldedKey(date.formatYmd(), gap.start_time, gap.event_id, gap.name)
+        if (yielded[key]) {
+          delete yielded[key]
+          deps.yielded?.save(yielded)
+        }
+      }
       log(`${gap.status} ${gap.date} ${gap.start_time} ${gap.name} on ${take.map((n) => `#${n}`).join(', ')}`)
     } catch (e) {
       gap.status = 'failed'
@@ -778,9 +936,9 @@ export async function runPatternGaps(
   }
 
   // A memory that cannot be written throws, like the seen-memory below.
-  if (deps.courtsWritten && writtenDirty) saveWritten(deps.courtsWritten, pruneWritten(written, dates[0].formatYmd()))
+  if (deps.courtsWritten && writtenDirty && !preview) saveWritten(deps.courtsWritten, pruneWritten(written, dates[0].formatYmd()))
 
-  if (deps.memory && patternsLive) {
+  if (deps.memory && patternsLive && !preview) {
     // What this run booked or widened is remembered only once the calendar SHOWS it — a
     // booking's "success" has been wrong before (the occurrence "could not be found
     // afterwards", 2026-10-29). Without this second read, a session booked at 8:45 and
@@ -804,14 +962,21 @@ export async function runPatternGaps(
   const nextReported: ReportedLedger = {}
   for (const [k, v] of Object.entries(reported)) if (k.slice(0, 10) >= firstDay) nextReported[k] = v
   const shown = gaps.filter((g) => {
-    if (g.status !== 'removed' && g.status !== 'made_way') return true
+    // A protected session still short of courts is shown again only when what holds them changes.
+    const short = g.level === 'protected' && !!g.held_by?.length
+    if (g.status !== 'removed' && g.status !== 'made_way' && !short) return true
     const date = NaiveDateTime.parseDate(g.date)
-    const key = `${date.formatYmd()}|${g.start_time}|${g.event_id ?? foldName(g.name)}|${g.status}`
+    const base = `${date.formatYmd()}|${g.start_time}|${g.event_id ?? foldName(g.name)}`
+    const key = short ? `${base}|short|${[...g.held_by!].sort().join('; ')}` : `${base}|${g.status}`
+    if (short && g.status !== 'protected_short') {
+      nextReported[key] = true
+      return true
+    }
     if (nextReported[key]) return false
     nextReported[key] = true
     return true
   })
-  if (deps.reported && patternsLive && opts.fix) deps.reported.save(nextReported)
+  if (deps.reported && patternsLive && fix) deps.reported.save(nextReported)
 
   const result: PatternGapsResult = {
     gaps: shown,
@@ -819,10 +984,96 @@ export async function runPatternGaps(
     patternsLive,
     patternsSource: resolved.source,
     patternsAlert: resolved.alert ?? (patternsLive ? undefined : `standing patterns read from ${resolved.source}`),
+    ...(levelsAlert ? { levelsAlert } : {}),
     daysScanned: dates.length,
   }
-  await sendPatternGapReport(deps.rest, result)
+  if (!preview) await sendPatternGapReport(deps.rest, result)
   return result
+}
+
+/** The acting half of a take-back: plan, check every session live, then cancel. */
+class TakeBack {
+  private readonly refused = new Set<number>()
+  constructor(
+    private readonly cr: CourtReserveClient,
+    private readonly d: {
+      levels: PriorityLevels
+      items: () => ScheduleItem[]
+      patterns: readonly FixedEvent[]
+      ledger: StandingLedgerView | null
+      written: CourtsWritten
+      yielded: YieldedLedger
+      memory?: YieldedMemory
+      logsDir?: string
+      preview: boolean
+      log: (m: string) => void
+    },
+  ) {}
+
+  holders(start: NaiveDateTime, end: NaiveDateTime, date: NaiveDateTime): Holder[] {
+    const { ledger, logsDir } = this.d
+    const ctx: TakeBackContext = {
+      patterns: this.d.patterns,
+      levels: this.d.levels,
+      robot: logsDir ? readRobotBookings(logsDir, date.formatDate(), this.d.written) : new Map(),
+      slotBooked: (p, ymd) => !!ledger && wasBooked(ledger, p, ymd),
+      refused: this.refused,
+    }
+    return holdersOf(this.d.items(), start, end, ctx)
+  }
+
+  /** Returns the sessions actually taken down (in a preview, the ones that would be). */
+  async free(gap: PatternGap, date: NaiveDateTime, start: NaiveDateTime, end: NaiveDateTime, courts: readonly number[], needed: number): Promise<Holder[]> {
+    const { memory, yielded, preview, log } = this.d
+    if (!memory) return [] // a session taken down and not remembered would be put straight back
+    for (;;) {
+      const plan = planTakeBack(this.holders(start, end, date), needed, courts)
+      if (!plan) return []
+      if (preview) return plan.cancel
+      const why = `${gap.name} ${gap.date} ${gap.start_time} is protected and was short of courts`
+      // Every session is checked live before ANY is cancelled, so one refusal costs nothing.
+      const blocked = await this.firstRefusal(plan.cancel, why)
+      if (blocked) {
+        this.refused.add(blocked.occurrence_id)
+        continue
+      }
+      const done: Holder[] = []
+      for (const h of plan.cancel) {
+        if (!(await this.cancel(h, why, false))) {
+          this.refused.add(h.occurrence_id)
+          break
+        }
+        yielded[yieldedKey(date.formatYmd(), h.start.formatHm(), h.event_id, h.name)] = { occurrence_id: h.occurrence_id, for: why }
+        memory.save(yielded)
+        done.push(h)
+        log(`TOOK BACK ${h.courts.map((c) => `#${c}`).join(', ')} from ${h.name} ${gap.date} ${h.start.formatHm()} (nobody signed up): ${why}`)
+      }
+      return done
+    }
+  }
+
+  private async firstRefusal(list: readonly Holder[], why: string): Promise<Holder | null> {
+    for (const h of list) if (!(await this.cancel(h, why, true))) return h
+    return null
+  }
+
+  /** The service re-reads sign-ups live and refuses on any, or on a count it cannot read. */
+  private async cancel(h: Holder, why: string, dryRun: boolean): Promise<boolean> {
+    try {
+      const res = (await this.cr.cancel({
+        res_id: String(h.occurrence_id),
+        event_id: String(h.raw_event_id ?? h.event_id),
+        date: h.start.formatDate(),
+        dry_run: dryRun,
+        reason: why,
+      })) as { success?: boolean; error?: string }
+      if (res?.success === true) return true
+      this.d.log(`left ${h.name} ${h.start.formatDate()} ${h.start.formatHm()} alone: ${res?.error ?? 'Court Reserve did not confirm'}`)
+    } catch (e) {
+      this.d.log(`left ${h.name} ${h.start.formatDate()} ${h.start.formatHm()} alone: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    return false
+  }
 }
 
 /** Did this run leave anything a human has to deal with? Drives the exit code. */

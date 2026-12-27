@@ -16,6 +16,8 @@ export interface OperatingWindow {
 }
 
 export interface FixedEvent {
+  /** `courtreserve.fixed_events.id`. */
+  id?: number
   name: string
   /** Real Court Reserve EventId. When set, Pass 0 books this distinct event
    *  instead of mapping the slot to the level's generic Open Play event. */
@@ -57,6 +59,10 @@ export interface FixedEvent {
    *  clinic changes every week: by a database check it never carries an event id, and the
    *  clinic rota in courtreserve-api books it — not the standing-session sweep. */
   kind?: string | null
+  /** The slot's own priority level (D-0416), null to inherit. Read through `priority.ts` only. */
+  priority?: string | null
+  /** The owner's order between slots of one level: lower books first. */
+  priority_rank?: number | null
 }
 
 export type OnWeek = 'on' | 'off' | 'invalid'

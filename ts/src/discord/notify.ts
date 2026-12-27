@@ -478,6 +478,8 @@ export interface PatternGapLine {
   error?: string
   before_ledger?: boolean
   held_by?: string[]
+  level?: string
+  took_back?: string[]
 }
 
 const GAP_WHY: Record<string, string> = {
@@ -500,7 +502,7 @@ export function gapCounts(gaps: readonly { status: string }[]): string {
 
 export function buildPatternGapsEmbed(
   gaps: PatternGapLine[],
-  opts: { daysScanned: number; patternsLive: boolean; patternsAlert?: string },
+  opts: { daysScanned: number; patternsLive: boolean; patternsAlert?: string; levelsAlert?: string },
 ): unknown {
   const fixed = gaps.filter((g) => g.status === 'booked' || g.status === 'widened')
   const open = gaps.filter(
@@ -515,10 +517,12 @@ export function buildPatternGapsEmbed(
   // counted into "still missing" — a title saying a session is missing when it is in
   // fact there twice sends whoever reads it looking for the wrong thing.
   const dupes = gaps.filter((g) => g.status === 'duplicate')
+  // A protected session that is still a court or more short, booked or not (D-0416).
+  const short = gaps.filter((g) => g.level === 'protected' && g.held_by?.length)
   const color =
     open.some((g) => g.status === 'failed') || dupes.length || !opts.patternsLive
       ? 0xe74c3c
-      : open.length
+      : open.length || short.length || opts.levelsAlert
         ? 0xf39c12
         : 0x2ecc71
 
@@ -547,6 +551,22 @@ export function buildPatternGapsEmbed(
       lines.push(`• **${g.day_of_week.slice(0, 3)} ${g.date} ${g.start_time}** ${g.name} — ${why}`)
     }
     if (open.length > 20) lines.push(`• …and ${open.length - 20} more`)
+  }
+  if (opts.levelsAlert) lines.push(`⚠️ **${opts.levelsAlert}**`)
+  if (short.length) {
+    if (lines.length) lines.push('')
+    lines.push(`**Protected, and still short of courts (${short.length}):**`)
+    for (const g of short.slice(0, 15)) {
+      const has = g.has_courts + (g.courts?.length ?? 0)
+      lines.push(line(g, `has ${has} of ${g.wants_courts} courts. The rest are held by ${g.held_by!.join('; ')}`))
+    }
+    if (short.length > 15) lines.push(`• …and ${short.length - 15} more`)
+  }
+  const took = gaps.filter((g) => g.took_back?.length)
+  if (took.length) {
+    if (lines.length) lines.push('')
+    lines.push(`**Empty sessions taken down for a protected one (${took.length}):**`)
+    for (const g of took.slice(0, 15)) lines.push(line(g, `took the place of ${g.took_back!.join('; ')}. Nobody had signed up`))
   }
   if (fixed.length) {
     if (lines.length) lines.push('')
@@ -579,7 +599,9 @@ export function buildPatternGapsEmbed(
       (open.length ? `, ${open.length} missing` : '')
     : open.length
       ? `📅 ${open.length} standing session${open.length === 1 ? '' : 's'} missing in the next ${opts.daysScanned} days`
-      : `📅 Standing sessions: ${fixed.length} filled, nothing left open`
+      : short.length
+        ? `📅 ${short.length} protected session${short.length === 1 ? '' : 's'} still short of courts`
+        : `📅 Standing sessions: ${fixed.length} filled, nothing left open`
 
   return {
     embeds: [
@@ -602,15 +624,17 @@ export function sendPatternGapReport(
     daysScanned: number
     patternsLive: boolean
     patternsAlert?: string
+    levelsAlert?: string
   },
 ): Promise<string | null> {
-  const worth = result.gaps.some((g) => g.status !== 'ok') || !result.patternsLive
+  const worth = result.gaps.some((g) => g.status !== 'ok') || !result.patternsLive || !!result.levelsAlert
   if (!worth) return Promise.resolve(null)
   return rest.postEmbed(
     buildPatternGapsEmbed(result.gaps, {
       daysScanned: result.daysScanned,
       patternsLive: result.patternsLive,
       patternsAlert: result.patternsAlert,
+      levelsAlert: result.levelsAlert,
     }),
   )
 }

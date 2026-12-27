@@ -1,3 +1,4 @@
+import type { SessionPriorityPayload } from '../priority'
 import type {
   ScheduleItem,
   BookRequest,
@@ -67,6 +68,20 @@ export class CourtReserveClient {
       )
     }
     return items
+  }
+
+  /** How weekly sessions rank for courts (daemon D-0416). A payload of any other shape throws. */
+  async sessionPriority(): Promise<SessionPriorityPayload> {
+    const data = await this.request<SessionPriorityPayload>('GET', '/session-priority')
+    if (
+      typeof data?.enabled !== 'boolean' ||
+      !Number.isInteger(data.lead_days) ||
+      !Array.isArray(data.events) ||
+      !Array.isArray(data.weeks)
+    ) {
+      throw new Error(`courtreserve-api GET /session-priority -> unexpected payload: ${JSON.stringify(data ?? null).slice(0, 200)}`)
+    }
+    return data
   }
 
   /** The plans' price lists (`GET /membership-rules`). The caller picks out what it needs

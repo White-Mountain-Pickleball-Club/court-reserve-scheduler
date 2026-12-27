@@ -7,7 +7,8 @@
  */
 import { NaiveDateTime, overlaps, pyRound } from './datetime'
 import { isContractTime, occupiedSlots, type OccupiedSlot } from './availability'
-import { isOnWeek, maxOccurrencesFor, onWeekStatus, type Policy } from './policy'
+import { isOnWeek, maxOccurrencesFor, onWeekStatus, type FixedEvent, type Policy } from './policy'
+import { compareSlots, type PriorityLevels } from './priority'
 import { parentEventId, routeEvent, startsAtForbiddenNoon } from './windowRules'
 import { capForCourts, loadParticipantLimits } from './capacity'
 import { loadPopularity, popularityScore, type PopularityScores } from './history'
@@ -205,7 +206,7 @@ export function recommend(
   scheduleItems: ScheduleItem[],
   targetDate: string,
   policy: Policy,
-  opts: { popularity?: PopularityScores } = {},
+  opts: { popularity?: PopularityScores; levels?: PriorityLevels } = {},
 ): { recommendations: Recommendation[]; stats: Stats } {
   const ctx = buildContext(scheduleItems, targetDate, policy, opts)
   applyRuleBasedPasses(ctx)
@@ -216,7 +217,7 @@ function buildContext(
   scheduleItems: ScheduleItem[],
   targetDate: string,
   policy: Policy,
-  opts: { popularity?: PopularityScores } = {},
+  opts: { popularity?: PopularityScores; levels?: PriorityLevels } = {},
 ): RecoContext {
   const td = NaiveDateTime.parseDate(targetDate)
   const dateStr = td.formatYmd()
@@ -434,8 +435,25 @@ function buildContext(
     return true
   }
 
-  const eventGapOk = (eid: number, ss: NaiveDateTime, se: NaiveDateTime): boolean => {
+  // With priority levels on, the gap does not apply between a protected standing slot and a
+  // DIFFERENT standing slot of the same event (D-0416 rule 5). A session at the slot's own start
+  // still blocks, so nothing is booked twice.
+  const levels = opts.levels
+  const exemptPair = (eid: number, slot: FixedEvent, otherStart: NaiveDateTime): boolean => {
+    if (!levels || otherStart.formatHm() === slot.start_time) return false
+    const other = (policy.fixed_events?.events ?? []).find(
+      (q) =>
+        q.event_id != null &&
+        parentEventId(policy, q.event_id) === eid &&
+        q.start_time === otherStart.formatHm() &&
+        isOnWeek(q, td),
+    )
+    return !!other && [slot, other].some((q) => levels.levelOf(q, td) === 'protected')
+  }
+
+  const eventGapOk = (eid: number, ss: NaiveDateTime, se: NaiveDateTime, slot?: FixedEvent): boolean => {
     for (const [us, ue] of eventSessions.get(eid) ?? []) {
+      if (slot && exemptPair(eid, slot, us)) continue
       if (!(se.addHours(minGapHours).ms <= us.ms || ue.addHours(minGapHours).ms <= ss.ms)) {
         return false
       }
@@ -492,8 +510,9 @@ function buildContext(
   // A Contract Time pattern is booked BEFORE any other pattern of the day, so it is never the one
   // left without courts when two patterns ask for the same hour (#163, 2026-12-21: a contract on
   // 2 courts lost them to an open play and nobody was told). Stable: order is otherwise unchanged.
+  // With priority levels on, the level decides and Contract Time is committed by default (D-0416).
   const patternsInOrder = [...(policy.fixed_events?.events ?? [])].sort(
-    (a, b) => Number(isContractTime(b.name)) - Number(isContractTime(a.name)),
+    levels ? compareSlots(levels, td) : (a, b) => Number(isContractTime(b.name)) - Number(isContractTime(a.name)),
   )
   for (const fe of patternsInOrder) {
     if (fe.day_of_week !== dayName) continue
@@ -542,7 +561,7 @@ function buildContext(
       skip('max_occurrences')
       continue
     }
-    if (!eventGapOk(eid, feStart, feEnd)) {
+    if (!eventGapOk(eid, feStart, feEnd, fe)) {
       skip('min_gap')
       continue
     }
@@ -574,7 +593,12 @@ function buildContext(
         }
       }
     } else if (preferred.length > 0) {
-      courtsAssigned = preferred.filter((cn) => courtFree(cn)).slice(0, nCourtsNeeded)
+      // A protected slot takes any free court once its own are gone, so filler never gets it first.
+      const wanted =
+        levels?.levelOf(fe, td) === 'protected'
+          ? [...preferred, ...courtOrder.filter((cn) => !preferred.includes(cn))]
+          : preferred
+      courtsAssigned = wanted.filter((cn) => courtFree(cn)).slice(0, nCourtsNeeded)
     } else {
       for (const cn of courtOrder) {
         if (courtsAssigned.length >= nCourtsNeeded) break
@@ -725,6 +749,8 @@ function finalize(
 
 export interface RecommendLlmOpts {
   popularity?: PopularityScores
+  /** Present only when priority levels are switched on (D-0416). */
+  levels?: PriorityLevels
   historyPath?: string
   apiKey?: string
   /** Injectable Anthropic-like client for tests. */
@@ -742,7 +768,7 @@ export async function recommendLlm(
   policy: Policy,
   opts: RecommendLlmOpts = {},
 ): Promise<{ recommendations: Recommendation[]; stats: Stats }> {
-  const ctx = buildContext(scheduleItems, targetDate, policy, { popularity: opts.popularity })
+  const ctx = buildContext(scheduleItems, targetDate, policy, { popularity: opts.popularity, levels: opts.levels })
 
   try {
     const { callLlmRanker } = await import('./llm/ranker') // local import avoids a static cycle
