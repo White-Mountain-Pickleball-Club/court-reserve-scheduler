@@ -282,6 +282,13 @@ describe('the morning sweep with levels on', () => {
     const far = r.booked.find((b) => b.date === '1/14/2027' && b.event_id === String(UNLEASHED))!
     expect(far.court_ids).toEqual(['52350', '52351', '52352'])
   })
+  it('names a committed session that is not booked yet when its courts leave a shortage', async () => {
+    const committed = { ...drill, priority: 'committed', day_of_week: 'Thursday', preferred_courts: [1, 2] }
+    const r = await sweep({ rows: [ten, committed], calendar: [] })
+    const far = r.result.gaps.find((g) => g.date === '1/14/2027' && g.start_time === '10:00')!
+    expect(far.status).toBe('booked')
+    expect(far.held_by!.join()).toContain('Group Drill, not booked yet (committed)')
+  })
   it('two protected slots wanting one court: the owner\'s order decides, and neither takes from the other', async () => {
     const a = { ...ten, courts: 4, priority_rank: 2 }
     const b = { ...drill, courts: 4, priority: 'protected', priority_rank: 1 }

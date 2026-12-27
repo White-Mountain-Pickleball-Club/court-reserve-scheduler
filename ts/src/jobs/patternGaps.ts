@@ -600,11 +600,12 @@ function heldForCommitted(
   end: NaiveDateTime,
   levels: PriorityLevels,
   ledger: StandingLedgerView | null,
-): { pinned: Set<number>; any: number } {
+): { pinned: Set<number>; any: number; names: string[] } {
   const ymd = date.formatYmd()
   const sameDay = items.filter((i) => i.StartDateTime && NaiveDateTime.fromISO(i.StartDateTime).formatYmd() === ymd)
   const pinned = new Set<number>()
   let any = 0
+  const names: string[] = []
   for (const p of patterns) {
     if (!isOnWeek(p, date) || levels.levelOf(p, date) !== 'committed') continue
     if (!overlaps(start, end, NaiveDateTime.fromYMDHM(ymd, p.start_time), NaiveDateTime.fromYMDHM(ymd, p.end_time))) continue
@@ -617,8 +618,9 @@ function heldForCommitted(
     if (placed || (ledger && wasBooked(ledger, p, ymd))) continue
     if (p.preferred_courts?.length) for (const c of p.preferred_courts) pinned.add(c)
     else any += p.courts ?? 1
+    names.push(`${p.name}, not booked yet (committed)`)
   }
-  return { pinned, any }
+  return { pinned, any, names }
 }
 
 export async function runPatternGaps(
@@ -794,7 +796,7 @@ export async function runPatternGaps(
       }
       if (free.length < needed) {
         const blocked = mine.filter((c) => !free.includes(c) && !parseCourtNums(live?.Courts ?? '').includes(c))
-        gap.held_by = describeHolders(items, takeBack.holders(start, end, date), date.formatYmd(), blocked)
+        gap.held_by = [...describeHolders(items, takeBack.holders(start, end, date), date.formatYmd(), blocked), ...held.names]
         if (!free.length) {
           gap.status = 'protected_short'
           log(`SHORT ${gap.date} ${gap.start_time} ${gap.name}: has ${gap.has_courts} of ${gap.wants_courts}, held by ${gap.held_by.join('; ')}`)
