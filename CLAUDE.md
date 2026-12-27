@@ -146,6 +146,8 @@ With levels on:
 - `pattern-gaps` books a protected slot `lead_days` out, leaving the courts a committed slot needs.
 - Short of courts, it takes them from sessions `ts/src/takeBack.ts` can PROVE are the robot's own, empty
   and lower: filler (this machine's `booking_log_*.json`), then standard. Unproved means untouchable.
+  A log written before this release does not say which bookings were weekly sessions, so nothing it lists
+  gives way: filler can be taken only from sessions booked after the release reaches the club computer.
   Every session in the plan passes `/cancel`'s live sign-up check before any is cancelled.
 - What it took down is kept in `state/yielded.json` and never rebooked. Deleting that file can put
   those sessions back.

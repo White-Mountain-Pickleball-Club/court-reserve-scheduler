@@ -151,15 +151,9 @@ function whyItStays(h: Holder, item: ScheduleItem, day: NaiveDateTime, ctx: Take
   }
   // Booked as a weekly session, though no slot matches it now: the slot has moved or changed event.
   if (row || robot.standing) return 'a weekly session whose slot has changed'
-  // A log from before it said: a committed or protected row with no event is booked on a general event
-  // and is in no ledger, so nothing on that event can be told from it.
-  if (robot.standing === undefined) {
-    const unsure = ctx.patterns.some(
-      (p) => p.event_id == null && p.kind !== 'clinic_slot' && ctx.levels.levelOf(p, day) !== 'standard' &&
-        (!p.level || LEVEL_TO_EVENT_ID[p.level] === undefined || LEVEL_TO_EVENT_ID[p.level] === h.event_id),
-    )
-    if (unsure) return 'may be a weekly session'
-  }
+  // A log from before it said. A weekly session with no event of its own is booked on a general event and
+  // is in no ledger, so without the log's word it cannot be told from a pick.
+  if (robot.standing === undefined) return 'may be a weekly session'
   // Filler is proved by the daily log; a bare courts-written entry has no start to check.
   return robot.start && isFillerEvent(h.event_id) ? null : 'not placed by the robot'
 }

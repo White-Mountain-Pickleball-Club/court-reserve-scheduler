@@ -139,7 +139,7 @@ describe('the daily run', () => {
 let logsDir: string
 beforeEach(() => { logsDir = mkdtempSync(join(tmpdir(), 'levels-')) })
 /** What the 8:00 run wrote down as its own. */
-const robotPlaced = (...items: ScheduleItem[]): void => logged({}, ...items)
+const robotPlaced = (...items: ScheduleItem[]): void => logged({ standing: false }, ...items)
 const logged = (extra: Record<string, unknown>, ...items: ScheduleItem[]): void => {
   const clock = (iso: string) => NaiveDateTime.fromISO(iso).formatTime()
   writeFileSync(join(logsDir, 'booking_log_01-07-2027.json'), JSON.stringify({
@@ -313,6 +313,17 @@ describe('the morning sweep with levels on', () => {
     ]
     for (const [row, l] of cases) expect((await sweep({ rows: [ten, row], calendar: [booked], ledger: l })).cancelled).toEqual([])
   })
+  it('nothing placed under a log that does not say what it was is taken as filler', async () => {
+    const booked = item(51, FILLER, 'Co-ed Advanced Open Play', [1, 2, 3, 4])
+    logged({}, booked)
+    const contract = slot(90, "Women's Advanced Contract Time", 777, '10:00', '12:00')
+    // Given its own event since, retired since, or an ordinary slot that moved.
+    for (const rows of [[ten, contract], [ten], [ten, slot(91, 'Ladder', FILLER, '15:00', '17:00', { event_id: undefined })]]) {
+      const r = await sweep({ rows, calendar: [booked] })
+      expect(r.cancelled).toEqual([])
+      expect(r.at10!.held_by!.join()).toContain('may be a weekly session')
+    }
+  })
   it('a contract row with no event, whose time has since changed, is safe whether or not the log says so', async () => {
     const booked = item(51, FILLER, 'Co-ed Advanced Open Play', [1, 2, 3, 4])
     const moved = slot(90, "Women's Advanced Contract Time", FILLER, '15:00', '17:00', { event_id: undefined, level: 'Advanced' })
@@ -334,6 +345,8 @@ describe('the morning sweep with levels on', () => {
   it('a lost memory file does not stop a protected slot three weeks out', async () => {
     const r = await sweep({ rows: [ten], calendar: [], seen: null })
     expect(r.booked.map((b) => b.date)).toEqual(['1/14/2027'])
+    const narrowed = { ...item(61, UNLEASHED, 'Open Play Unleashed', [1]), StartDateTime: '2027-01-14T10:00:00', EndDateTime: '2027-01-14T12:00:00' }
+    expect((await sweep({ rows: [ten], calendar: [narrowed], seen: null })).widened).toEqual([])
   })
   it('a weekly session a person made longer keeps its court', async () => {
     const longer = item(42, DRILL, 'Group Drill', [1, 2, 3, 4], '10:00', '13:00')

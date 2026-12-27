@@ -691,9 +691,12 @@ export async function runPatternGaps(
   const baseline = Boolean(deps.memory) && prior === null && patternsLive
   let ledger: SeenLedger = prior ?? {}
   if (baseline) {
-    // Only the ordinary horizon: further out the booking ledger alone says what a person removed.
-    const near = seenDates.filter((d) => d.formatYmd() <= today.addHours(24 * horizon).formatYmd())
-    ledger = recordSeen({}, resolved.events, items, near, { baseline: true })
+    // Further out than the ordinary horizon only what is on the calendar is settled, as it stands. What is
+    // absent there the booking ledger explains.
+    const lastNear = today.addHours(24 * horizon).formatYmd()
+    ledger = recordSeen({}, resolved.events, items, seenDates.filter((d) => d.formatYmd() <= lastNear), { baseline: true })
+    const far = recordSeen({}, resolved.events, items, seenDates.filter((d) => d.formatYmd() > lastNear))
+    for (const k of Object.keys(far)) ledger[k] = { seen: true, whole: true }
     log(
       'no memory of earlier runs — recorded the calendar as it stands and left it alone; ' +
         'dates that come into range from tomorrow are repaired as usual',
