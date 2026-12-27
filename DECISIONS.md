@@ -6076,6 +6076,81 @@ State on 2026-12-23 (jobs since 12-16, read per job): on the club computer — c
 
 **Forbids.** A bare `runs-on: ubuntu-*` (or `macos-*`) in a private repo's workflow. Leaving a private repo off RUNNER-REPOS once its runner is online. Giving a public repo a runner. Running a repo with an outside collaborator as the owner (D-0286).
 
+### D-0416 — Weekly sessions carry a priority level, and a protected session takes its courts first and back from empty lower ones
+
+*2026-12-27 · scope: `court-reserve-scheduler ts/src/recommender.ts, court-reserve-scheduler ts/src/priority.ts, court-reserve-scheduler ts/src/takeBack.ts, court-reserve-scheduler ts/src/scheduler.ts, court-reserve-scheduler ts/src/jobs/patternGaps.ts, courtreserve_api/session_priority*.py, courtreserve_api/migrations/*session_priority*, web/src/lib/sessionPriority.ts, web/src/views/events/**` · source: the owner, 2026-12-27, approving the design in a work session — "Build it here now in a separate session"*
+
+**Decision.**
+
+1. **Four levels, in booking order: committed, protected, standard, filler.** Filler is never stored:
+   it is what the robot picks for itself. A level is resolved for one slot on one date, first match
+   wins: this week's override, the slot's own level, the whole event's level, then the default.
+   Defaults: Contract Time by name and clinic windows are committed; every other pattern is standard.
+2. **Seeded levels.** The four 10:00 Open Play Unleashed slots, Monday to Thursday, are protected on
+   the SLOT, because the same event also carries the 8:00 slots and a Friday slot. The school program
+   (an event with no pattern row) and the two academy patterns are committed.
+3. **Always and this week.** Always is stored on the slot or on the whole event, so a slot added to
+   that event later inherits it. This week only is a row for one slot and one Monday; it applies to
+   that week's date and lapses because no other week matches it. Nothing has to clean it up.
+4. **Two always slots that want the same court** are settled by level, then by the owner's order. The
+   page shows the clash when a level is set.
+5. **A protected slot is booked `lead_days` ahead (21), and the 2-hour gap rule does not apply between
+   it and a different standing slot of the same event.** The exemption is pairwise, so the 8:00 still
+   books when the 10:00 is already on the calendar. A session at the slot's own start still blocks, so
+   nothing is booked twice. Courts a committed slot wants at that hour are held back for it.
+6. **A protected slot short of courts takes them from empty filler, then empty standard sessions.** A
+   court is taken only when everything holding it can give way; otherwise nothing on it is touched.
+   Never today or tomorrow. Still short: the owner is told once per slot and date, and again only if
+   the holder changes, naming what holds the court. It is never filed as made way.
+7. **What can give way must be proved, and unproved is untouchable.** Filler is an occurrence id in the
+   robot's own booking log, on one of the robot's general open play events, that no standing slot matches
+   and the standing-bookings ledger does not list, still at the time and courts the robot gave it.
+   Standard is an occurrence the ledger lists by its own id, at its slot's hours and on the courts the
+   robot last gave it. A weekly session whose slot has since moved or changed event keeps its court.
+   A reservation with no event, an event with no pattern row, a session a person moved, narrowed
+   or placed, and anything committed or protected are never candidates.
+8. **The take-back is one call: cancel of one occurrence, which re-reads registrants live and refuses
+   on anyone signed up or an unreadable count.** Every session in a plan passes that check before any
+   is cancelled. Only an explicit success counts, and the service records every cancel with its reason. The calendar is read
+   again before the freed court is used. Coming off a court without cancelling is not used for this.
+9. **A session the robot took down is remembered as yielded**, in the scheduler's own state folder,
+   and is not rebooked or reported as removed by a person. A protected session a person removed, moved
+   or narrowed stays that way: the 8:00 run and catch-up check the standing-bookings ledger before
+   booking one, because it was booked a week before they reach its date, and filler never takes its place.
+10. **One switch, off, in the club database.** Off, absent or unreadable means today's order, gap rule,
+    horizon and booking. The one thing that outlives it: a session booked early, or taken down, while it
+    was on is still not put back. Unreadable while levels are set also says so in the morning report.
+    Turning it on is the owner's press, so the request must carry a signed-in person.
+
+**The names both sides use.** `courtreserve.fixed_events.priority` (`committed`, `protected`,
+`standard`, null) and `.priority_rank`; `courtreserve.session_priority_events` (`event_id`, `priority`);
+`courtreserve.session_priority_weeks` (`fixed_event_id`, `week_start`, `priority`);
+`courtreserve.session_priority_settings` (`enabled`, `lead_days`). Read through `GET /session-priority`
+and the views `public.cr_session_priority_slots`, `public.cr_session_priority_events`,
+`public.cr_session_priority_weeks`, `public.cr_session_priority_settings`. Written only by the approval
+kind `session_priority`, whose `op` is `set_slot`, `set_event`, `set_week`, `set_order` or `set_enabled`.
+`fixed_events.tier` is clinic pairing and is not a priority.
+
+**Why.** The 8:00 and 10:00 share one event, so the gap rule skipped the 10:00 on every Monday to
+Thursday run from December 15 to 24, the robot's own picks took the courts, and the sweep booked the
+10:00 a day later on what was left. It averages 7.7 people; the 8:00 almost none. Regular plans can book
+courts at most 14 days ahead (the club's copy of the plan rules, 2026-12-07); one partner plan has 30
+and staff-type plans 90, so 21 days beats nearly everyone and not everyone.
+
+**Forbids.** Cancelling anything with a sign-up, a waitlist or an unreadable count. Moving a member's
+court booking. Treating a session of unknown origin as filler. Reusing `tier` as a level. A second
+booking path for protected sessions beside the sweep and the daily run. Turning the switch on from code,
+a migration or a merge.
+
+**The table.** One reviewer per repo, 2026-12-27; three concerns, no veto. Scheduler: the 8:00 run would
+rebook a protected session a person removed, and yielded had no home (rule 9). API: widening
+`public.cr_fixed_events` breaks its column gate, so slot levels have a view of their own; `/cancel` kept
+no record (rule 8). Dashboard: the page counts 14 days ahead, and a level that cannot be read must never
+show as standard; both are in its change.
+
+**Not decided.** Whether the 8:00 slots stay. Whether a committed session may take courts back: it keeps
+today's rule, an alert naming the holder.
+
 ## Proposed (not binding yet)
 
 - D-0087 — An adopted edit is one row per Court Reserve event updated in place, never a second insert; on a recurring event courts and capacity are pattern facts, not event facts (2026-10-09)
