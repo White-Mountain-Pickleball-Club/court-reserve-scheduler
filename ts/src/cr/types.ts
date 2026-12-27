@@ -156,7 +156,10 @@ export interface CancelRequest {
   event_id: string
   /** `M/D/YYYY`, the occurrence's own date. */
   date: string
+  /** Still checks sign-ups live; only skips the write. */
   dry_run?: boolean
+  /** Why, for the service's own record of cancels. */
+  reason?: string
 }
 export interface SetCourtsRequest {
   res_id: string

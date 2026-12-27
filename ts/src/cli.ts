@@ -6,7 +6,7 @@ import { loadPolicy } from './policy'
 import { recommend, recommendLlm, toDict } from './recommender'
 import { runScheduler } from './scheduler'
 import { runCatchUp } from './jobs/catchUp'
-import { fileCourtsWrittenMemory, fileReportedMemory, fileSeenMemory, needsAttention, runPatternGaps } from './jobs/patternGaps'
+import { fileCourtsWrittenMemory, fileReportedMemory, fileSeenMemory, fileYieldedMemory, needsAttention, runPatternGaps } from './jobs/patternGaps'
 import { gapCounts } from './discord/notify'
 import { runCapacityHeal } from './jobs/capacityDrift'
 import { heldPath, approvalPath, fileContractMemory, runContractTime } from './jobs/contractTime'
@@ -166,9 +166,14 @@ async function main(): Promise<void> {
         makeCr(),
         // The memory of what earlier runs saw — a session a person removed or narrowed is
         // never put back (daemon D-0315). Always passed here; only a test runs without it.
-        { rest, policy: loadPolicy(), log, memory: fileSeenMemory(undefined, log), courtsWritten: fileCourtsWrittenMemory(undefined, log), reported: fileReportedMemory(undefined, log) },
-        { fix: flags.has('--fix') },
+        { rest, policy: loadPolicy(), log, memory: fileSeenMemory(undefined, log), courtsWritten: fileCourtsWrittenMemory(undefined, log), reported: fileReportedMemory(undefined, log), yielded: fileYieldedMemory(undefined, log), logsDir: logsDir() },
+        { fix: flags.has('--fix'), preview: flags.has('--preview') },
       )
+      if (flags.has('--preview')) {
+        // What a run with priority levels on would do. Nothing was written anywhere.
+        for (const g of result.gaps) console.log(JSON.stringify(g))
+        break
+      }
       const filled = result.gaps.filter((g) => g.status === 'booked' || g.status === 'widened').length
       const open = result.gaps.filter(
         (g) => g.status === 'no_event' || g.status === 'no_court' || g.status === 'failed',
@@ -256,7 +261,7 @@ async function main(): Promise<void> {
       console.error('  recommend <date> [--llm]    — compute + print recs (no Discord)')
       console.error('  schedule <date> [--dry-run] — generate, post to Discord, save pending approval')
       console.error('  catch-up [--book] [--book-thin] — flag/re-book empty or missed dates in the 14-day horizon')
-      console.error('  pattern-gaps [--fix]        — is every STANDING session on the calendar? (--fix books what it can)')
+      console.error('  pattern-gaps [--fix]        — is every STANDING session on the calendar? (--fix books what it can; --preview shows what priority levels would do and writes nothing)')
       console.error('  capacity [--fix] [--days N] — does every play session hold the right number of people? (--fix writes the table back)')
       console.error('  contract-time [--live]      — Contract Time 48h/24h court checks + owner email (dry unless --live and approved)')
       process.exit(1)

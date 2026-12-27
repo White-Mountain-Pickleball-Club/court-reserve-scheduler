@@ -5,6 +5,15 @@
 > and the GitHub issues/PRs linked below.
 
 ---
+## 2026-12-27 — Priority levels for weekly sessions, shipped switched off (daemon D-0416)
+
+Committed, protected, standard, filler. The 10:00 Unleashed was skipped by the 2-hour gap rule because it
+shares an event with the 8:00. With levels on, both book, a protected slot is booked 21 days out, and it can
+take a court from an empty session the robot placed itself. New `priority.ts`, `takeBack.ts`,
+`sessionPriority.test.ts`; `pattern-gaps --preview` writes nothing. Off or unreadable, booking is unchanged
+(tested against a build with no levels). Needs courtreserve-api's `GET /session-priority` first.
+
+---
 ## 2026-12-15 — Morning twin routing re-checked against the real policy ([#165](https://github.com/notronwest/CourtReserve-Scheduler/issues/165))
 
 Builder. Routing was already correct; no booking code changed. The Dec 24 Intermediate session was booked at

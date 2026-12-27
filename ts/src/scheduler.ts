@@ -12,8 +12,9 @@ import { dirname, resolve } from 'node:path'
 import type { CourtReserveClient } from './cr/client'
 import { isOnWeek, type Policy } from './policy'
 import { NaiveDateTime } from './datetime'
-import { clockToAmPm } from './jobs/patternGaps'
-import { recordStandingBooking } from './standingLedger'
+import { clockToAmPm, fileSeenMemory, fileYieldedMemory } from './jobs/patternGaps'
+import { readStandingLedger, recordStandingBooking } from './standingLedger'
+import { dropSettled, loadLevels, type PriorityLevels } from './priority'
 import { recommendLlm, recommend, toDict, type Recommendation, type Stats } from './recommender'
 import {
   sendRecommendations,
@@ -44,6 +45,8 @@ export interface SchedulerDeps {
   resolveFixedEvents?: () => Promise<FixedEventsResult>
   /** Overridable for tests — defaults to resolveMorningCrewWindow(deps.cr, deps.policy). */
   resolveMorningCrewWindow?: () => Promise<MembershipRulesResult>
+  /** Overridable for tests — defaults to loadLevels(deps.cr, deps.policy). Null: unreadable. */
+  loadLevels?: () => Promise<PriorityLevels | null>
 }
 
 export interface SchedulerResult {
@@ -80,6 +83,7 @@ export function saveBookingLog(
   booked: number,
   failed: number,
   results: AutoBookResult[],
+  isStanding: (rec: AutoBookResult['recommendation']) => boolean,
   policyProvenance?: PolicyProvenance | null,
   fixedEvents?: {
     source: FixedEventsResult['source']
@@ -102,6 +106,8 @@ export function saveBookingLog(
       ...r.recommendation,
       success: r.success,
       occurrence_id: r.occurrence_id ?? null,
+      // Whether it was a weekly slot or the robot's own pick: only a pick may give way as filler.
+      standing: isStanding(r.recommendation),
       error: r.error ?? null,
     })),
   }
@@ -159,7 +165,7 @@ export async function runScheduler(
   // prices, so a booking run refuses the series that straddle it rather than book from the guess.
   const windowGuessed = bookingRun && windowResult.source === 'seed'
   const mixedNames = new Set(mixedMorningCrewSeries(windowPolicy, fixedResult.events))
-  const patternEvents = patternUnverified
+  let patternEvents = patternUnverified
     ? []
     : windowGuessed
       ? fixedResult.events.filter((e) => !mixedNames.has(e.name))
@@ -216,9 +222,26 @@ export async function runScheduler(
     throw e
   }
 
+  // Priority levels (daemon D-0416). Off or unreadable, the recommender is called as it always was.
+  const levels = await (deps.loadLevels ?? (() => loadLevels(deps.cr, deps.policy, log)))()
+  const target = NaiveDateTime.parseDate(targetDate)
+  // Asked even when they are off: a session booked early while they were on must not come back.
+  const { patterns, withheld } = dropSettled(patternEvents, items, target, {
+    policy,
+    levels,
+    ledger: await readStandingLedger(deps.cr, target.formatYmd(), target.formatYmd(), log),
+    seen: fileSeenMemory(deps.stateDir, log).load() ?? {},
+    yielded: fileYieldedMemory(deps.stateDir, log).load() ?? {},
+  }, log)
+  if (patterns.length !== patternEvents.length) {
+    patternEvents = patterns
+    policy.fixed_events = { ...policy.fixed_events, events: patternEvents }
+  }
+  const on = levels?.enabled ? levels : undefined
+
   const { recommendations, stats } = useLlm
-    ? await recommendLlm(items, targetDate, policy, { historyPath: deps.historyPath })
-    : recommend(items, targetDate, policy)
+    ? await recommendLlm(items, targetDate, policy, { historyPath: deps.historyPath, levels: on, withheld })
+    : recommend(items, targetDate, policy, { levels: on, withheld })
   log(`Generated ${recommendations.length} recommendation(s) [source=${stats.rec_source}]`)
 
   // A fixed event is policy-mandated, so one that did not book is never dropped
@@ -262,7 +285,6 @@ export async function runScheduler(
     // Remember every STANDING session this run put on the calendar, so the 8:45 sweep can tell a
     // session a person deleted from one nobody ever booked (#118). Only a live pattern books a
     // standing slot (patternEvents is empty otherwise), so only a live pattern is recorded.
-    const target = NaiveDateTime.parseDate(targetDate)
     for (const r of results) {
       if (!r.success) continue
       const rec = r.recommendation
@@ -284,7 +306,16 @@ export async function runScheduler(
       dirname(deps.pendingPath),
       `booking_log_${targetDate.replace(/\//g, '-')}.json`,
     )
-    saveBookingLog(logPath, targetDate, booked, failed, results, provenance, {
+    const isStanding = (rec: AutoBookResult['recommendation']): boolean =>
+      patternEvents.some(
+        (p) =>
+          p.day_of_week === target.weekdayName() &&
+          isOnWeek(p, target) &&
+          clockToAmPm(p.start_time) === rec.start_time &&
+          // A row with no event is booked on its level's general event, so its hour alone matches.
+          (p.event_id == null ? p.kind !== 'clinic_slot' : parentEventId(policy, p.event_id) === parentEventId(policy, rec.event_id)),
+      )
+    saveBookingLog(logPath, targetDate, booked, failed, results, isStanding, provenance, {
       source: fixedResult.source,
       skipped: stats.skipped_fixed_events,
       expired: fixedResult.expired.length,
