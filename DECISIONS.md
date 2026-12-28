@@ -6152,6 +6152,51 @@ show as standard; both are in its change.
 **Not decided.** Whether the 8:00 slots stay. Whether a committed session may take courts back: it keeps
 today's rule, an alert naming the holder.
 
+### D-0420 — A design grading blocks on what the change adds; a fault already on the screen that an open agreed card owns is listed, not failed
+
+*2026-12-28 · scope: `infrastructure/design-gate/**, infrastructure/git-guards/**, .design/**` · source: the blocked-card triage of 2026-12-28 (cos_request 61693a5f) — rating-session-manager#222 passed round 1 on its own changes and failed round 2 only on phone overflow, touch targets and capitalised labels already filed as #219, #224 and #226 from the same design audit; ten cards from that audit touch the same two screens. Extends D-0065, whose text is unchanged.*
+
+**Decision.** The critic still renders and grades **every** screen the change touches, whole, and
+lists every finding (CRITIC.md's "one frozen tip, graded to the end" is unchanged). Each finding is
+then sorted into one of three bins, and only two of them block:
+
+1. **Introduced or made worse by this change** — absent at the base commit, or present and worse at
+   the tip. **Always blocks**, whether or not some card mentions it.
+2. **Already on the screen at the base, and no open agreed card owns it.** **Blocks**, exactly as
+   today: the gate still refuses to let a known fault ride unowned.
+3. **Already on the screen at the base, and owned elsewhere** — an issue in the same repo, **open**
+   and labelled **`build:agreed`**, whose body names that screen and that checklist item. **Listed,
+   not failed.** It goes in the verdict under `## Owned elsewhere` as
+   `<route or file:line> → #<item> — <what is wrong> → #<issue>`, and the critic confirms each with
+   `gh issue view` before writing it.
+
+A verdict with only bin-3 findings is a PASS. The pre-push guard re-checks every bin-3 line at push
+time: each must name `#<n>`, and that issue must be open and `build:agreed`, read live from GitHub; a
+closed or unlabelled owner, an owner that cannot be read, or a line with no owner refuses the push.
+
+**Audit cards on one screen are NOT merged into one build.** One card, one PR, stays the Builder's
+shape; an owned-elsewhere finding is how ten cards on two screens ship one at a time.
+
+**Why.** The gate exists to stop a change making a screen worse and to make sure no known fault is
+left with nobody on it (D-0065). A fault that predates the change and already has an agreed card
+satisfies both: the change did not cause it and someone is on it. Failing the change for it only
+deadlocks — on 2026-12-28 ten cards from one audit each failed on the other nine's findings, so none
+could push and the audit's own fixes were blocked by the audit. Building them as one PR was rejected:
+one grading of ten cards' worth of change is the email-drafts pattern (2026-12-27: ten rounds), and it
+puts unrelated fixes behind the slowest one. The exemption heals itself: when the owning card closes,
+its fault stops being owned, and the next change on that screen must fix it or be refused — so
+"owned elsewhere" can never outlive the card that justified it. Checked in code, not trusted, because
+a PASS that cites a closed card is a hole (D-0002, D-0071).
+
+**Forbids.** No bin-1 finding is ever written under `## Owned elsewhere`. No owner outside the same
+repo, no owner that is closed, not `build:agreed`, or does not name the screen and checklist item. No
+issue filed *by the building session* to make its own fault "owned" — an owner must predate the
+grading round that found the fault (the critic checks the issue's creation time against the round).
+No merged "fix the whole screen" PR built to dodge the gate's per-card rule.
+
+**Binds.** `infrastructure/design-gate/CRITIC.md` §3–4, `infrastructure/git-guards/pre-push`,
+`agents/reviewer` (reads the section on the PR head), every UI repo's `.design/verdicts/`.
+
 ## Proposed (not binding yet)
 
 - D-0087 — An adopted edit is one row per Court Reserve event updated in place, never a second insert; on a recurring event courts and capacity are pattern facts, not event facts (2026-10-09)
